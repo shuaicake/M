@@ -51,10 +51,10 @@ npm run dev
 npm run build
 ```
 
-类型检查：
+`build` 会先跑类型检查（`tsc --noEmit`），类型错误会直接中断构建。只想单独检查类型：
 
 ```bat
-node node_modules\typescript\bin\tsc --noEmit
+npm run typecheck
 ```
 
 ## 打包
