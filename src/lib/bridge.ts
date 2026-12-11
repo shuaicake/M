@@ -1,0 +1,270 @@
+import type { Settings, WeftBridge } from '../types'
+import { DEMO_FILES, DEMO_TREE } from './samples'
+
+const DB_KEY = 'weft.demo.files'
+const SETTINGS_KEY = 'weft.demo.settings'
+
+const defaultSettings: Settings = {
+  theme: 'system',
+  lastFolder: null,
+  recentFolders: [],
+  recentFiles: [],
+  sidebarOpen: true,
+  sidebarWidth: 268,
+  sidebarTab: 'files',
+  editorMode: 'wysiwyg',
+  focusMode: false,
+  fontSize: 17,
+  imageDirMode: 'assets',
+  customImageDir: null,
+  imagePathMode: 'relative',
+  windowBounds: null,
+  openFolderMode: 'ask',
+  keymapPreset: 'm',
+  keybindings: {},
+  captureShortcut: 'CommandOrControl+Alt+X',
+  captureHistoryLimit: 20,
+  capturePaste: true,
+  captureHdpi: true,
+  captureSounds: true,
+  captureToolMore: [],
+  captureDecor: {
+    shadow: false,
+    shadowColor: '#f3f0e8',
+    border: false,
+    borderColor: '#ffffff',
+    strength: 13,
+    remember: false,
+  },
+  welcomed: false,
+  launchAtLogin: false,
+  silentStart: false,
+  recordMode: 'normal',
+  recordFps: 30,
+  recordClickHighlight: false,
+  recordKeyEcho: false,
+}
+
+function loadDemoFiles(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(DB_KEY)
+    if (raw) return { ...DEMO_FILES, ...JSON.parse(raw) }
+  } catch {}
+  return { ...DEMO_FILES }
+}
+
+function saveDemoFiles(files: Record<string, string>) {
+  try {
+    localStorage.setItem(DB_KEY, JSON.stringify(files))
+  } catch {}
+}
+
+/** 浏览器环境下的降级实现，便于在开发时直接预览界面。 */
+export function createMockBridge(): WeftBridge {
+  let files = loadDemoFiles()
+  let settings: Settings = defaultSettings
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY)
+    if (raw) settings = { ...defaultSettings, ...JSON.parse(raw) }
+  } catch {}
+
+  const cloneTree = () => JSON.parse(JSON.stringify(DEMO_TREE))
+
+  const persistSettings = async (patch: Partial<Settings>) => {
+    settings = { ...settings, ...patch }
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings))
+    } catch {}
+    return settings
+  }
+
+  return {
+    isElectron: false,
+    platform: 'web',
+    window: {
+      minimize: async () => {},
+      maximize: async () => false,
+      close: async () => {},
+      isMaximized: async () => false,
+      openNew: async () => false,
+      onMaximized: () => () => {},
+    },
+    app: {
+      info: async () => ({ version: '0.1.0', platform: 'web', electron: '-', userData: '' }),
+      nativeTheme: async () => window.matchMedia('(prefers-color-scheme: dark)').matches,
+      openExternal: async (url) => {
+        window.open(url, '_blank')
+        return true
+      },
+      defaultApps: async () => false,
+      takeOpenFile: async () => null,
+      onOpenFile: () => () => {},
+      openFolderInNewWindow: async () => false,
+      onOpenFolder: () => () => {},
+    },
+    settings: {
+      get: async () => settings,
+      set: persistSettings,
+    },
+    clipboard: {
+      readText: async () => '',
+    },
+    editor: {
+      onAction: () => () => {},
+      claimContextMenu: () => {},
+      role: async () => false,
+    },
+    dialog: {
+      openFolderMode: async () => 'this',
+      openFolder: async () => null,
+      openFile: async () => [],
+      saveAs: async () => null,
+      pickDir: async () => null,
+    },
+    fs: {
+      readTree: async () => cloneTree(),
+      // maxDepth ignored in web mock
+      readFile: async (file) => ({
+        path: file,
+        content: files[file] ?? '',
+        mtime: Date.now(),
+      }),
+      writeFile: async (file, content) => {
+        files[file] = content
+        saveDemoFiles(files)
+        return { path: file, mtime: Date.now() }
+      },
+      createFile: async (file, content = '') => {
+        files[file] = content
+        saveDemoFiles(files)
+        return file
+      },
+      createFolder: async (dir) => dir,
+      rename: async (from, to) => {
+        files[to] = files[from] ?? ''
+        delete files[from]
+        saveDemoFiles(files)
+        return to
+      },
+      remove: async (target) => {
+        delete files[target]
+        saveDemoFiles(files)
+        return true
+      },
+      exists: async (target) => target in files,
+      stat: async () => ({ size: 0, mtime: Date.now(), isDir: false }),
+      showInFolder: async () => true,
+      openPath: async () => true,
+      saveImage: async (_doc, dataUrl) => dataUrl,
+      readBase64: async () => '',
+      search: async (_root, query) => {
+        const lower = query.toLowerCase()
+        return Object.entries(files)
+          .filter(([, content]) => content.toLowerCase().includes(lower))
+          .map(([file, content]) => {
+            const lines = content.split(/\r?\n/)
+            const hits = lines
+              .map((text, index) => ({ text, line: index + 1 }))
+              .filter((item) => item.text.toLowerCase().includes(lower))
+              .slice(0, 5)
+            return { path: file, name: file.split('/').pop() || file, hits }
+          })
+      },
+      watch: async () => false,
+      onChanged: () => () => {},
+    },
+    export: {
+      pdf: async (html) => {
+        const win = window.open('', '_blank')
+        win?.document.write(html)
+        win?.document.close()
+        win?.print()
+        return ''
+      },
+      pdfWindow: async () => {
+        window.print()
+        return ''
+      },
+      writeText: async (_filePath, content) => {
+        const blob = new Blob([content], { type: 'text/html;charset=utf-8' })
+        const a = document.createElement('a')
+        a.href = URL.createObjectURL(blob)
+        a.download = 'M导出.html'
+        a.click()
+        return a.download
+      },
+      writeBase64: async () => '',
+    },
+    capture: {
+      start: async () => false,
+      peek: async () => false,
+      unpeek: async () => false,
+      refresh: async () => null,
+      session: async () => null,
+      ready: async () => false,
+      close: async () => false,
+      save: async () => '',
+      saveAs: async () => '',
+      copy: async () => false,
+      copyText: async () => false,
+      pin: async () => null,
+      ocr: async () => '',
+      ocrDetail: async () => ({ text: '', lines: [] }),
+      prepareCopy: async (dataUrl) => ({ dataUrl, paste: false, sound: false }),
+      paste: async () => false,
+      element: async () => [],
+      regions: async () => [],
+      rememberRegion: async () => [],
+      scrollLive: async () => false,
+      recordStart: async () => false,
+      recordInfo: async () => null,
+      recordPass: () => {},
+      recordAudio: async () => false,
+      recordSave: async () => '',
+      recordClose: async () => false,
+      recordDemoStart: async () => false,
+      recordDemoStop: async () => false,
+      onRecordDemo: () => () => {},
+      setContext: async () => false,
+      insertText: async () => false,
+      scrollStart: async () => false,
+      scrollReady: async () => false,
+      scrollPause: async () => false,
+      scrollResume: async () => false,
+      scrollCancel: async () => false,
+      scrollDone: async () => '',
+      scrollMove: async () => null,
+      scrollAuto: async () => false,
+      scrollStep: async () => false,
+      scrollAxis: async () => false,
+      editImage: async () => false,
+      takeEdit: async () => null,
+      setScrollInteractive: () => {},
+      setScrollKeys: async () => false,
+      onScrollFrame: () => () => {},
+      onScrollMeta: () => () => {},
+      onScrollFlags: () => () => {},
+      onScrollCrop: () => () => {},
+      onScrollCmd: () => () => {},
+      history: async () => [],
+      historyCopy: async () => '',
+      historyPin: async () => null,
+      historySave: async () => '',
+      historyRemove: async () => false,
+      pinGet: async () => null,
+      pinMenu: async () => false,
+      pinClose: async () => false,
+      pinSetImage: async () => false,
+      pinMove: async () => false,
+      pinZoom: async () => false,
+      onPinAction: () => () => {},
+      onPinInit: () => () => {},
+      onToast: () => () => {},
+      onInsertImage: () => () => {},
+      onInsertText: () => () => {},
+    },
+  }
+}
+
+export const bridge: WeftBridge = window.weft ?? createMockBridge()
+export const isDesktop = Boolean(window.weft?.isElectron)

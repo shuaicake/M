@@ -1,0 +1,130 @@
+:root {
+  --font-ui: 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC',
+    'HarmonyOS Sans SC', system-ui, sans-serif;
+  --font-body: 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Source Han Sans SC', 'MiSans',
+    'HarmonyOS Sans SC', sans-serif;
+  --font-title: 'Iowan Old Style', Georgia, 'Times New Roman', 'Microsoft YaHei', 'PingFang SC',
+    serif;
+  --font-mono: 'Cascadia Code', 'JetBrains Mono', 'SF Mono', Consolas, 'Courier New', monospace;
+
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 22px;
+
+  --editor-size: 17px;
+  /* 正文版心：随编辑区变宽，窗口拉大时一起变宽 */
+  --editor-canvas-min: 680px;
+  --editor-canvas-max: 1440px;
+  --editor-canvas-width: min(var(--editor-canvas-max), max(var(--editor-canvas-min), 96%));
+  --editor-canvas-pad-x: clamp(28px, 3.2vw, 72px);
+
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --fast: 140ms var(--ease);
+  --normal: 240ms var(--ease);
+}
+
+/* 深色「松烟」：墨黑底 + 纸白字 + 青瓷强调 */
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #0f0f0e;
+  --bg-deep: #0a0a09;
+  --panel: #151513;
+  --panel-2: #191917;
+  --surface: #1f1f1c;
+  --surface-2: #262623;
+  --hover: rgba(255, 255, 255, 0.055);
+  --active: rgba(255, 255, 255, 0.09);
+  --border: rgba(255, 255, 255, 0.08);
+  --border-soft: rgba(255, 255, 255, 0.045);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --text: #e6e4d9;
+  --text-2: #b3b0a6;
+  --text-3: #85827b;
+  --accent: #6fb3a9;
+  --accent-2: #8cc9bf;
+  --accent-soft: rgba(111, 179, 169, 0.16);
+  --accent-softer: rgba(111, 179, 169, 0.08);
+  --accent-text: #08201d;
+  --danger: #d2685f;
+  --danger-soft: rgba(210, 104, 95, 0.14);
+  --selection: rgba(111, 179, 169, 0.24);
+  --code-bg: #141413;
+  --code-fg: #d8d6cb;
+  --code-selection: color-mix(in srgb, var(--accent) 32%, transparent);
+  --code-border: rgba(255, 255, 255, 0.06);
+  --table-line: rgba(230, 228, 217, 0.2);
+  --table-head: rgba(255, 255, 255, 0.065);
+  --table-row-alt: rgba(255, 255, 255, 0.028);
+  --list-marker: #9a978f;
+  --list-marker-ordered: #8ab5b0;
+  /* GitHub Dark / prettylights（见 highlight.js styles/github-dark.css） */
+  --syntax-keyword: #ff7b72;
+  --syntax-string: #a5d6ff;
+  --syntax-number: #79c0ff;
+  --syntax-function: #d2a8ff;
+  --syntax-variable: #ffa657;
+  --syntax-property: #79c0ff;
+  --syntax-type: #ff7b72;
+  --syntax-operator: #c9d1d9;
+  --syntax-constant: #79c0ff;
+  --syntax-comment: #8b949e;
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.45);
+  --shadow-2: 0 20px 52px rgba(0, 0, 0, 0.55);
+  --shadow-3: 0 36px 88px rgba(0, 0, 0, 0.62);
+  --glow: radial-gradient(1300px 640px at 16% -12%, rgba(111, 179, 169, 0.06), transparent 62%),
+    radial-gradient(900px 520px at 102% 2%, rgba(155, 145, 122, 0.05), transparent 64%);
+}
+
+/* 浅色「宣纸」：米白纸面 + 墨字 + 青瓷强调 */
+:root[data-theme='light'] {
+  color-scheme: light;
+  --bg: #f2f0e5;
+  --bg-deep: #e9e7da;
+  --panel: #eeecdf;
+  --panel-2: #f4f2e8;
+  --surface: #fbfaf2;
+  --surface-2: #f0eee2;
+  --hover: rgba(16, 15, 15, 0.05);
+  --active: rgba(16, 15, 15, 0.085);
+  --border: rgba(16, 15, 15, 0.1);
+  --border-soft: rgba(16, 15, 15, 0.055);
+  --border-strong: rgba(16, 15, 15, 0.18);
+  --text: #100f0f;
+  --text-2: #4b4a46;
+  --text-3: #77756e;
+  --accent: #24837b;
+  --accent-2: #1d6b64;
+  --accent-soft: rgba(36, 131, 123, 0.12);
+  --accent-softer: rgba(36, 131, 123, 0.06);
+  --accent-text: #f7fffd;
+  --danger: #af3029;
+  --danger-soft: rgba(175, 48, 41, 0.1);
+  --selection: rgba(36, 131, 123, 0.18);
+  --code-bg: #e0ddd0;
+  --code-fg: #24292e;
+  --code-selection: color-mix(in srgb, var(--accent) 26%, var(--code-bg));
+  --code-border: rgba(16, 15, 15, 0.12);
+  --table-line: rgba(16, 15, 15, 0.14);
+  --table-head: rgba(16, 15, 15, 0.052);
+  --table-row-alt: rgba(16, 15, 15, 0.026);
+  --list-marker: #7a786f;
+  --list-marker-ordered: #2a7a72;
+  /* GitHub Light / prettylights（见 highlight.js styles/github.css） */
+  --syntax-keyword: #d73a49;
+  --syntax-string: #032f62;
+  --syntax-number: #005cc5;
+  --syntax-function: #6f42c1;
+  --syntax-variable: #e36209;
+  --syntax-property: #005cc5;
+  --syntax-type: #d73a49;
+  --syntax-operator: #24292e;
+  --syntax-constant: #005cc5;
+  --syntax-comment: #6a737d;
+  --shadow-1: 0 1px 2px rgba(48, 40, 26, 0.08);
+  --shadow-2: 0 20px 46px rgba(56, 46, 30, 0.14);
+  --shadow-3: 0 34px 76px rgba(56, 46, 30, 0.18);
+  --glow: radial-gradient(1300px 640px at 18% -14%, rgba(36, 131, 123, 0.05), transparent 62%),
+    radial-gradient(900px 520px at 100% 0%, rgba(173, 131, 1, 0.04), transparent 64%);
+}

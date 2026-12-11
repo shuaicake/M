@@ -1,0 +1,125 @@
+{
+  "name": "m",
+  "productName": "M",
+  "version": "0.1.0",
+  "description": "M — 写作、流程图与截图一体的桌面工具",
+  "main": "main.cjs",
+  "author": "Miao",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "dev:renderer": "vite",
+    "dev": "concurrently -k \"vite\" \"wait-on tcp:5173 && cross-env WEFT_DEV=1 electron .\"",
+    "katex:export": "node scripts/build-katex-export-css.mjs",
+    "typecheck": "tsc --noEmit",
+    "build": "npm run typecheck && node scripts/build-katex-export-css.mjs && vite build",
+    "start": "electron .",
+    "icon": "node scripts/make-ico.cjs",
+    "dist": "npm run icon && npm run build && node scripts/electron-pack.cjs",
+    "pack": "npm run icon && npm run build && node scripts/electron-pack.cjs --dir"
+  },
+  "dependencies": {
+    "uiohook-napi": "^1.5.4"
+  },
+  "devDependencies": {
+    "@codemirror/lang-markdown": "^6.3.1",
+    "@codemirror/language-data": "^6.5.1",
+    "@codemirror/state": "^6.4.1",
+    "@codemirror/view": "^6.35.0",
+    "@milkdown/crepe": "^7.23.0",
+    "@milkdown/kit": "^7.23.0",
+    "@types/markdown-it": "^14.1.2",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "codemirror": "^6.0.1",
+    "concurrently": "^9.1.0",
+    "cross-env": "^7.0.3",
+    "electron": "^45.3.1",
+    "electron-builder": "^26.18.0",
+    "highlight.js": "^11.11.1",
+    "jsqr": "^1.4.0",
+    "markdown-it": "^14.1.0",
+    "mermaid": "^11.12.2",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "sharp": "^0.35.5",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.3",
+    "wait-on": "^8.0.1",
+    "zustand": "^5.0.2"
+  },
+  "build": {
+    "appId": "com.miao.m",
+    "productName": "M",
+    "copyright": "Copyright © 2026 M",
+    "asar": true,
+    "asarUnpack": [
+      "node_modules/uiohook-napi/**"
+    ],
+    "electronDist": "node_modules/electron/dist",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.cjs",
+      "capture.cjs",
+      "preload.cjs",
+      "record-input.cjs",
+      "dist/**/*",
+      "build/icon.png",
+      "package.json"
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "executableName": "m",
+      "artifactName": "M-${version}-${arch}.${ext}",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "differentialPackage": false,
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "include": "build/installer.nsh",
+      "createDesktopShortcut": false,
+      "createStartMenuShortcut": true,
+      "shortcutName": "M",
+      "deleteAppDataOnUninstall": false,
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico",
+      "artifactName": "M-Setup-${version}-${arch}.${ext}"
+    },
+    "fileAssociations": [
+      {
+        "ext": "md",
+        "name": "M Markdown",
+        "description": "Markdown 文档",
+        "icon": "build/icon.ico",
+        "role": "Editor"
+      },
+      {
+        "ext": "markdown",
+        "name": "M Markdown",
+        "description": "Markdown 文档",
+        "icon": "build/icon.ico",
+        "role": "Editor"
+      }
+    ]
+  }
+}

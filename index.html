@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: file: https:; font-src 'self' data:; connect-src 'self' ws: http://localhost:5173; media-src 'self' data: blob:"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>M</title>
+    <!-- 内联首屏：React 挂载前也能立刻画出启动画面，避免等待脚本时的空白 -->
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #0f0f0e;
+      }
+      #root {
+        height: 100%;
+      }
+      .boot-splash {
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+        color: #efeee9;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      .boot-splash__title {
+        font-size: 24px;
+        font-weight: 600;
+        letter-spacing: 0.28em;
+        opacity: 0.94;
+      }
+      .boot-splash__hint {
+        font-size: 12px;
+        letter-spacing: 0.08em;
+        color: #8a877e;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root">
+      <div class="boot-splash">
+        <div class="boot-splash__title">M</div>
+        <div class="boot-splash__hint">正在整理纸与墨…</div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

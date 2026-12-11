@@ -1,0 +1,4826 @@
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type MutableRefObject,
+  type PointerEvent as ReactPointerEvent,
+} from 'react'
+import '@milkdown/crepe/theme/common/style.css'
+import 'katex/dist/katex.min.css'
+import { Crepe } from '@milkdown/crepe'
+import { setCodeMirrorTheme } from '@milkdown/crepe/feature/code-mirror'
+import { editorViewCtx, prosePluginsCtx } from '@milkdown/kit/core'
+import {
+  AllSelection,
+  NodeSelection,
+  Plugin,
+  PluginKey,
+  TextSelection,
+  type Command,
+  type EditorState as ProseEditorState,
+} from '@milkdown/kit/prose/state'
+import { deleteSelection, joinBackward, lift, setBlockType, toggleMark, wrapIn } from '@milkdown/kit/prose/commands'
+import { keymap as proseKeymap } from '@milkdown/kit/prose/keymap'
+import { wrapInList } from '@milkdown/kit/prose/schema-list'
+import { TableMap, findTable, moveTableColumn, moveTableRow } from '@milkdown/kit/prose/tables'
+import type { Node as ProseNode } from '@milkdown/kit/prose/model'
+import type { EditorView as ProseEditorView } from '@milkdown/kit/prose/view'
+import { Decoration, DecorationSet } from '@milkdown/kit/prose/view'
+import { patchProseFromMarkdown, reconcileSerializedMarkdown, replaceAllPreservingUndo } from '../lib/prose-replace'
+import { EditorView, keymap } from '@codemirror/view'
+import { redo, undo } from '@milkdown/kit/prose/history'
+import { toggleComment } from '@codemirror/commands'
+import { EditorState, Prec, type Extension } from '@codemirror/state'
+import { LanguageDescription, LanguageSupport, StreamLanguage, syntaxHighlighting } from '@codemirror/language'
+import { tags as highlightTags } from '@lezer/highlight'
+import {
+  addColumnAfter,
+  addColumnBefore,
+  addRowAfter,
+  addRowBefore,
+  deleteColumn,
+  deleteRow,
+  deleteTable,
+  goToNextCell,
+  isInTable,
+} from '@milkdown/kit/prose/tables'
+import { weftCodeBlockSetup, setWeftProseViewGetter } from '../lib/cm/code-block-setup'
+import { openMarkdownLink } from '../lib/link-open'
+import { weftProseCaretPlugin } from '../lib/prose-caret'
+import { runCmMenuAction } from '../lib/cm/menu-actions'
+import { mermaidLanguage } from '../lib/cm/mermaid-lang'
+import { bridge } from '../lib/bridge'
+import { openImageLightbox } from '../lib/image-lightbox'
+import { imagePathInfo, revealImagePath } from '../lib/image-path'
+import { flashElement, flashHeading, scrollToTextBlock } from '../lib/jump'
+import {
+  performEditorCopy,
+  performEditorCopyMarkdown,
+  performEditorCopyPlain,
+  performEditorCut,
+  performEditorPaste,
+  performEditorPasteMarkdown,
+  writeClipboardText,
+} from '../lib/editor-clipboard'
+import {
+  attachUnifiedCopy,
+  clearInactiveCodeBlockSelections,
+  finalizeProseCrossBlockSelection,
+  refreshCrossBlockSelectionHead,
+  syncCodeBlocksInSelection,
+} from '../lib/editor-copy'
+import {
+  isEditorPointerSelecting,
+  isProseCrossBlockDrag,
+  onEditorSelectionDrag,
+  onEditorSelectionEnd,
+  shouldPauseEditorSync,
+} from '../lib/selection-guard'
+import { applyScrollRatio, scrollRatioOf } from '../lib/split-scroll'
+import { holdSplitScrollSync, muteSplitScrollSync } from '../lib/split-scroll-sync'
+import { encodePayload } from '../lib/text'
+import {
+  blockPositionOf,
+  blockPosByIdentity,
+  listItemAtY as listItemAtPointerY,
+  nudgeBlockHandle,
+  pruneOrphanBlockHandles,
+  TABLE_CORNER_LIFT,
+  weftBlockHandleFloating,
+  weftBlockHandlePlacement,
+  weftBlockHandlePosition,
+  weftBlockNodesFilter,
+} from '../lib/weft-block-handle'
+import { createWeftHistorySyncPlugin } from '../lib/prose-history-sync'
+import { createWeftSelectionSpanPlugin } from '../lib/prose-selection-span'
+import { codeHighlight } from '../lib/code-highlight'
+import { DIAGRAM_PRESETS } from '../lib/diagrams'
+import {
+  refreshMermaid,
+  requestMermaidScan,
+  initialVisualPreviewShell,
+  holdMermaidScanDuring,
+  touchSplitPaneVisualShells,
+  isWeftVisualCodeBlock,
+  toggleVisualBlockSourceEdit,
+} from '../lib/mermaid'
+import { immutableMarkdownFingerprint } from '../lib/markdown-patch'
+import { registerProseView, unregisterProseView } from '../lib/prose-registry'
+import { installWeftBlankClick } from '../lib/prose-blank-click'
+import { installHeadingRowHover } from '../lib/prose-heading-hover'
+import { collapsedHeadingRange, createHeadingFoldPlugin, headingFoldKey } from '../lib/prose-heading-fold'
+import { codeFoldKey, createCodeFoldPlugin } from '../lib/prose-code-fold'
+import { markSplitScrollMapDirtyDebounced } from '../lib/split-scroll-map-events'
+import { codeBlockConfig } from '@milkdown/kit/component/code-block'
+import { blockConfig } from '@milkdown/kit/plugin/block'
+import { installMilkdownSplitCodeBlockFix } from '../lib/milkdown-code-block-split'
+import { useWeft } from '../store'
+import { EditorMenu, type EditorAction } from './EditorMenu'
+import { ContextMenu } from './ContextMenu'
+import { getMarkdown } from '@milkdown/kit/utils'
+
+// 放在编辑器的懒加载模块里：入口不再为这个补丁提前拉取 crepe / codemirror
+installMilkdownSplitCodeBlockFix()
+
+const scrollMemory = new Map<string, number>()
+
+/** Mermaid / 块级公式：与 mermaid.ts 观察器共用同一预览壳（Crepe LaTeX 插件会盖掉 featureConfigs 里的 renderPreview） */
+const buildVisualBlockPreview = (language: string, content: string) => {
+  return initialVisualPreviewShell(language, content)
+}
+
+function wrapCodeBlockRenderPreview(
+  prev: (
+    language: string,
+    content: string,
+    applyPreview: (value: null | string | HTMLElement) => void
+  ) => void | null | string | HTMLElement
+) {
+  return (language: string, content: string, applyPreview: (value: null | string | HTMLElement) => void) => {
+    const custom = buildVisualBlockPreview(language, content)
+    if (custom) return custom
+    return prev(language, content, applyPreview)
+  }
+}
+
+/** 语言名（小写）→ 别名。选择器只看按钮上的名字，别名要靠这张表补上 */
+const languageAliasIndex = new Map<string, string[]>()
+
+function rememberLanguageAliases(languages: LanguageDescription[]) {
+  languageAliasIndex.clear()
+  for (const lang of languages) {
+    languageAliasIndex.set(
+      lang.name.toLowerCase(),
+      lang.alias.map((alias) => alias.toLowerCase())
+    )
+  }
+}
+
+/** 按名称、单词或别名的开头匹配，避免 bas 命中 WebAssembly 这种夹在单词中间的片段 */
+function languageNameMatches(name: string, query: string) {
+  const q = query.trim().toLowerCase()
+  if (!q) return true
+  const raw = name.trim()
+  const n = raw.toLowerCase()
+  if (n.startsWith(q)) return true
+  const tokens = raw
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean)
+  if (tokens.some((part) => part.startsWith(q))) return true
+  const aliases = languageAliasIndex.get(n) ?? []
+  return aliases.some((alias) => alias.startsWith(q))
+}
+
+/** shell 模式自己不带 token 表，不补上的话 keyword/string 都落不成颜色，整段看起来像没高亮 */
+const shellTokenTable = {
+  atom: highlightTags.bool,
+  keyword: highlightTags.keyword,
+  builtin: highlightTags.standard(highlightTags.variableName),
+  number: highlightTags.number,
+  string: highlightTags.string,
+  comment: highlightTags.comment,
+  operator: highlightTags.operator,
+  attribute: highlightTags.attributeName,
+  def: highlightTags.definition(highlightTags.variableName),
+  quote: highlightTags.string,
+  meta: highlightTags.meta,
+}
+
+function loadShellSupport() {
+  return import('@codemirror/legacy-modes/mode/shell').then((mode) => {
+    const base = mode.shell
+    return new LanguageSupport(
+      StreamLanguage.define({
+        name: base.name,
+        startState: base.startState,
+        token: base.token,
+        blankLine: base.blankLine,
+        copyState: base.copyState,
+        indent: base.indent,
+        languageData: base.languageData,
+        tokenTable: shellTokenTable,
+      }),
+    )
+  })
+}
+
+function loadEditorLanguages(): Promise<LanguageDescription[]> {
+  return import('@codemirror/language-data').then((mod) => {
+    const bash = LanguageDescription.of({
+      name: 'Bash',
+      alias: ['bash', 'sh', 'shell', 'zsh'],
+      extensions: ['sh', 'bash', 'zsh'],
+      load: loadShellSupport,
+    })
+    const rest = mod.languages.filter((lang) => lang.name !== 'Shell')
+    const languages = [mermaidLanguage, bash, ...rest]
+    rememberLanguageAliases(languages)
+    return languages
+  })
+}
+
+/** 没有语言数据的纯文本块，Ctrl+/ 退回按 // 切换 */
+function togglePlainComment(view: EditorView) {
+  const { state } = view
+  const { from, to } = state.selection.main
+  const start = state.doc.lineAt(from).number
+  const end = state.doc.lineAt(to).number
+  const changes: { from: number; to?: number; insert?: string }[] = []
+  for (let number = start; number <= end; number += 1) {
+    const line = state.doc.line(number)
+    const text = line.text
+    if (!text.trim()) continue
+    const indent = text.length - text.trimStart().length
+    if (text.trimStart().startsWith('//')) {
+      const at = line.from + indent
+      const after = text[indent + 2] === ' ' ? 3 : 2
+      changes.push({ from: at, to: at + after })
+    } else {
+      changes.push({ from: line.from + indent, insert: '// ' })
+    }
+  }
+  if (!changes.length) return false
+  view.dispatch({ changes })
+  return true
+}
+
+/** 代码块 Ctrl+/：有语言数据按语言注释，没有就按 // */
+function toggleCodeComment(view: EditorView) {
+  return toggleComment(view) || togglePlainComment(view)
+}
+
+/** 代码块里的 CodeMirror 主题：跟正文共用纸墨配色，替换掉 Crepe 默认的 oneDark */
+const codeBlockTheme = EditorView.theme({
+  '&': { backgroundColor: 'transparent', color: 'var(--code-fg)' },
+  '.cm-scroller': { fontFamily: 'var(--font-mono)', lineHeight: '1.72' },
+  '.cm-content': {
+    caretColor: 'var(--accent)',
+    padding: '0',
+    minHeight: '1.72em',
+    textAlign: 'left',
+  },
+  '.cm-line': { padding: '0', textAlign: 'left', textDecoration: 'none' },
+  '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--accent)' },
+  '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': {
+    backgroundColor: 'var(--code-selection)',
+  },
+  '.cm-activeLine': { backgroundColor: 'transparent' },
+  '.cm-gutters': { backgroundColor: 'transparent', color: 'var(--text-3)', border: 'none' },
+  '.cm-panels': { backgroundColor: 'var(--panel-2)', color: 'var(--text)' },
+  '.cm-tooltip.cm-tooltip-autocomplete': {
+    minWidth: '0',
+    width: 'max-content',
+    maxWidth: 'min(16rem, 92vw)',
+    padding: '4px 5px',
+  },
+  '.cm-tooltip-autocomplete > ul': {
+    minWidth: '0',
+    width: 'max-content',
+    maxWidth: 'min(16rem, 92vw)',
+  },
+  '.cm-completionIcon': { display: 'none', width: '0', margin: '0', padding: '0' },
+})
+
+function weftCodeBlockExtensionPack(): Extension[] {
+  return [
+    ...weftCodeBlockSetup(codeBlockTheme),
+    syntaxHighlighting(codeHighlight, { fallback: false }),
+    EditorState.tabSize.of(2),
+    Prec.highest(keymap.of([{ key: 'Mod-/', run: toggleCodeComment }])),
+  ]
+}
+
+/** Crepe 构造里 lodash defaultsDeep 会把 theme 数组合并进默认 oneDark；须在 create 之后调用 */
+function applyWeftCodeBlockMirrorTheme(crepe: Crepe) {
+  const pack = () => weftCodeBlockExtensionPack()
+  crepe.editor.action(setCodeMirrorTheme(codeBlockTheme))
+  crepe.editor.action((ctx) => {
+    ctx.update(codeBlockConfig.key, (prev) => ({
+      ...prev,
+      extensions: pack(),
+    }))
+  })
+}
+
+function TableIcon({ name }: { name: string }) {
+  const common = {
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 1.6,
+    strokeLinecap: 'round' as const,
+    strokeLinejoin: 'round' as const,
+  }
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" {...common}>
+      {name === 'row-before' ? (
+        <>
+          <rect x="3" y="13" width="18" height="8" rx="1.6" />
+          <path d="M12 3v6M9.2 5.8 12 3l2.8 2.8" />
+        </>
+      ) : null}
+      {name === 'row-after' ? (
+        <>
+          <rect x="3" y="3" width="18" height="8" rx="1.6" />
+          <path d="M12 21v-6M9.2 18.2 12 21l2.8-2.8" />
+        </>
+      ) : null}
+      {name === 'col-before' ? (
+        <>
+          <rect x="13" y="3" width="8" height="18" rx="1.6" />
+          <path d="M3 12h6M5.8 9.2 3 12l2.8 2.8" />
+        </>
+      ) : null}
+      {name === 'col-after' ? (
+        <>
+          <rect x="3" y="3" width="8" height="18" rx="1.6" />
+          <path d="M21 12h-6M18.2 9.2 21 12l-2.8 2.8" />
+        </>
+      ) : null}
+      {name === 'row-delete' ? (
+        <>
+          <rect x="3" y="4" width="18" height="16" rx="1.6" />
+          <path d="M3 12h18M9 17h6" />
+        </>
+      ) : null}
+      {name === 'col-delete' ? (
+        <>
+          <rect x="4" y="3" width="16" height="18" rx="1.6" />
+          <path d="M12 3v18M17 9v6" />
+        </>
+      ) : null}
+      {name === 'header' ? (
+        <>
+          <rect x="3" y="4" width="18" height="16" rx="1.6" />
+          <path d="M3 9h18" />
+          <rect x="3" y="4" width="18" height="5" fill="currentColor" stroke="none" opacity="0.28" />
+        </>
+      ) : null}
+      {name === 'table-delete' ? (
+        <>
+          <path d="M4 7h16M9.5 7V4.8h5V7" />
+          <path d="M6.4 7l1 12.4h9.2l1-12.4" />
+          <path d="M10 11v4.6M14 11v4.6" />
+        </>
+      ) : null}
+      {name === 'table-grid' ? (
+        <>
+          <rect x="3" y="3" width="18" height="18" rx="1.8" />
+          <path d="M3 9.2h18M3 15.4h18M9.2 3v18M15.4 3v18" />
+        </>
+      ) : null}
+      {name === 'more' ? (
+        <>
+          <circle cx="12" cy="5" r="1.6" fill="currentColor" stroke="none" />
+          <circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none" />
+          <circle cx="12" cy="19" r="1.6" fill="currentColor" stroke="none" />
+        </>
+      ) : null}
+      {name === 'align-left' ? <path d="M4 6h16M4 10h10M4 14h16M4 18h10" /> : null}
+      {name === 'align-center' ? <path d="M4 6h16M7 10h10M4 14h16M7 18h10" /> : null}
+      {name === 'align-right' ? <path d="M4 6h16M10 10h10M4 14h16M10 18h10" /> : null}
+    </svg>
+  )
+}
+
+interface Props {
+  path: string
+  markdown: string
+  onChange: (markdown: string) => void
+  editable?: boolean
+  /** 源码分栏右侧：把滚动容器交给父级做同步滚动 */
+  partnerScrollRef?: MutableRefObject<HTMLDivElement | null>
+  splitPane?: boolean
+  onSplitScrollerReady?: () => void
+  splitAuthorityRef?: MutableRefObject<'cm' | 'prose'>
+  onProseMirrorRoot?: (root: HTMLElement | null) => void
+  /** 分屏左侧改稿时暂停 replaceAll，避免右侧闪动 / 滚到顶 */
+  pauseRemoteSync?: boolean
+}
+
+function readAsDataURL(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result || ''))
+    reader.onerror = () => reject(reader.error)
+    reader.readAsDataURL(file)
+  })
+}
+
+function mimeOf(path: string) {
+  const ext = path.split('.').pop()?.toLowerCase() || 'png'
+  if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg'
+  if (ext === 'gif') return 'image/gif'
+  if (ext === 'webp') return 'image/webp'
+  if (ext === 'svg') return 'image/svg+xml'
+  return 'image/png'
+}
+
+/**
+ * 语言为空时给代码块挂 data-weft-lang=""：Milkdown 固定把空语言渲染成 "Text"，
+ * 看起来像已经选了一种语言，这里交给 CSS 换成灰色占位。
+ */
+function syncCodeBlockLanguageLabels(host: HTMLElement) {
+  host.querySelectorAll<HTMLElement>('.milkdown-code-block').forEach((block) => {
+    const desc = (block as unknown as { pmViewDesc?: { node?: { attrs?: { language?: unknown } } } })
+      .pmViewDesc
+    const language = typeof desc?.node?.attrs?.language === 'string' ? desc.node.attrs.language : ''
+    // 节点视图还没建好时 attr 是 undefined，也要落成 ''，否则占位样式永远不生效
+    if (block.dataset.weftLang !== language) block.dataset.weftLang = language
+  })
+}
+
+/** 代码块左上角的折叠按钮（保留语言与复制工具条，隐藏代码区域） */
+function syncCodeFoldButtons(host: HTMLElement, getView: () => ProseEditorView | null) {
+  host.querySelectorAll<HTMLElement>('.milkdown-code-block').forEach((block) => {
+    let button = block.querySelector<HTMLButtonElement>('.weft-code-fold')
+    if (!button) {
+      button = document.createElement('button')
+      button.type = 'button'
+      button.className = 'weft-code-fold'
+      button.innerHTML =
+        '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>'
+      button.addEventListener('mousedown', (event) => event.preventDefault())
+      button.addEventListener('click', (event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        const view = getView()
+        if (!view || view.isDestroyed) return
+        const pos = blockPosByIdentity(view, block)
+        if (pos == null) return
+        const nextCollapsed = !block.classList.contains('weft-code-collapsed')
+        button!.classList.toggle('is-collapsed', nextCollapsed)
+        button!.title = nextCollapsed ? '展开代码' : '收起代码'
+        view.dispatch(view.state.tr.setMeta(codeFoldKey, pos))
+      })
+    }
+    const collapsed = block.classList.contains('weft-code-collapsed')
+    block.dataset.weftFoldLabel = block.dataset.weftLang || '代码'
+    // 箭头固定浮在代码块左上角，不进右侧工具条
+    if (button.parentElement !== block) block.appendChild(button)
+    button.classList.add('is-floating')
+    if (button.classList.contains('is-collapsed') !== collapsed) {
+      button.classList.toggle('is-collapsed', collapsed)
+    }
+    const title = collapsed ? '展开代码' : '收起代码'
+    if (button.title !== title) button.title = title
+  })
+}
+
+/**
+ * Ctrl+A 逐级选择（参照飞书）：当前块 → 容器（单元格 → 表格 / 列表项 → 列表 / 引用块）→ 全文。
+ * 已被当前选区覆盖的层级直接跳过；会话内只提示一次「再按一次选全文」。
+ */
+interface SelectStep {
+  from: number
+  to: number
+}
+
+/** 块边界不是合法的文本端点：向前 / 向后挪进最近的文本块 */
+function snapTextPos(doc: ProseEditorState['doc'], pos: number, dir: 1 | -1): number | null {
+  let next = pos
+  for (let i = 0; i < 8; i += 1) {
+    if (next < 0 || next > doc.content.size) return null
+    if (doc.resolve(next).parent.inlineContent) return next
+    next += dir
+  }
+  return null
+}
+
+function selectAllSteps(state: ProseEditorState): SelectStep[] {
+  const doc = state.doc
+  const $head = state.selection.$head
+  const steps: SelectStep[] = []
+
+  let blockDepth = $head.depth
+  while (blockDepth > 0 && !$head.node(blockDepth).isTextblock) blockDepth -= 1
+  if (blockDepth > 0) {
+    steps.push({ from: $head.before(blockDepth) + 1, to: $head.after(blockDepth) - 1 })
+  }
+
+  // 容器层级由内向外：单元格 → 表格、列表项 → 列表、引用块
+  for (let depth = blockDepth - 1; depth > 0; depth -= 1) {
+    const name = $head.node(depth).type.name
+    if (name === 'table_cell' || name === 'table_header') {
+      steps.push({ from: $head.before(depth) + 1, to: $head.after(depth) - 1 })
+    } else if (name === 'table' || name === 'bullet_list' || name === 'ordered_list') {
+      steps.push({ from: $head.before(depth), to: $head.after(depth) })
+    } else if (name === 'list_item' || name === 'blockquote') {
+      steps.push({ from: $head.before(depth) + 1, to: $head.after(depth) - 1 })
+    }
+  }
+
+  steps.push({ from: 0, to: doc.content.size })
+  return steps
+}
+
+let selectAllHintShown = false
+function hintSelectAllNext() {
+  if (selectAllHintShown) return
+  selectAllHintShown = true
+  const mod = /mac/i.test(navigator.platform) ? '⌘' : 'Ctrl'
+  useWeft.getState().showToast(`连续按下 ${mod} + A 以选中全文`)
+}
+
+function joinPath(dir: string, relative: string) {
+  const parts = `${dir}/${relative}`.split(/[\\/]/)
+  const stack: string[] = []
+  parts.forEach((part, index) => {
+    if (!part && index === 0) {
+      stack.push('')
+      return
+    }
+    if (part === '.' || part === '') return
+    if (part === '..') {
+      stack.pop()
+      return
+    }
+    stack.push(part)
+  })
+  return stack.join('/')
+}
+
+/** 行列以文档里的表格节点为准，不数页面上的格子，避免把手和空行被算进去。 */
+function locateTable(state: ProseEditorState) {
+  const selection = state.selection
+  if (selection instanceof NodeSelection && selection.node.type.spec.tableRole === 'table') {
+    return { node: selection.node, start: selection.from + 1 }
+  }
+  const found = findTable(selection.$from)
+  if (!found) return null
+  return { node: found.node, start: found.start }
+}
+
+function tableMapSize(state: ProseEditorState) {
+  const located = locateTable(state)
+  if (!located) return null
+  const map = TableMap.get(located.node)
+  return { rows: map.height, cols: map.width }
+}
+
+function currentCellIndex(state: ProseEditorState) {
+  const located = locateTable(state)
+  if (!located) return null
+  const map = TableMap.get(located.node)
+  const $from = state.selection.$from
+  for (let depth = $from.depth; depth > 0; depth -= 1) {
+    const role = $from.node(depth).type.spec.tableRole
+    if (role !== 'cell' && role !== 'header_cell') continue
+    const rect = map.findCell($from.before(depth) - located.start)
+    return { row: rect.top, col: rect.left, rows: map.height, cols: map.width }
+  }
+  return null
+}
+
+/**
+ * GFM 表格的对齐是按列存储的（以表头单元格为准，keepTableAlignPlugin 会把表头同步到整列），
+ * 直接改光标所在单元格会被插件立刻还原，所以对齐命令统一写到当前列的表头。
+ */
+function setColumnAlignment(alignment: 'left' | 'center' | 'right'): Command {
+  return (state, dispatch) => {
+    const cell = currentCellIndex(state)
+    const located = locateTable(state)
+    if (!cell || !located) return false
+    const headerPos =
+      located.start + TableMap.get(located.node).positionAt(0, cell.col, located.node)
+    const header = state.doc.nodeAt(headerPos)
+    if (!header || header.attrs.alignment === alignment) return false
+    dispatch?.(state.tr.setNodeMarkup(headerPos, undefined, { ...header.attrs, alignment }))
+    return true
+  }
+}
+
+function shiftRow(delta: number): Command {
+  return (state, dispatch) => {
+    const cell = currentCellIndex(state)
+    if (!cell) return false
+    const to = cell.row + delta
+    if (to < 0 || to >= cell.rows) return false
+    return moveTableRow({ from: cell.row, to, select: false, pos: state.selection.from })(state, dispatch)
+  }
+}
+
+function shiftColumn(delta: number): Command {
+  return (state, dispatch) => {
+    const cell = currentCellIndex(state)
+    if (!cell) return false
+    const to = cell.col + delta
+    if (to < 0 || to >= cell.cols) return false
+    return moveTableColumn({ from: cell.col, to, select: false, pos: state.selection.from })(state, dispatch)
+  }
+}
+
+function tableFromElement(view: ProseEditorView, tableEl: HTMLTableElement) {
+  let inside = -1
+  try {
+    inside = view.posAtDOM(tableEl, 0)
+  } catch {
+    return null
+  }
+  if (inside < 0) return null
+  const $pos = view.state.doc.resolve(inside)
+  for (let depth = $pos.depth; depth > 0; depth -= 1) {
+    const node = $pos.node(depth)
+    if (node.type.spec.tableRole === 'table') {
+      return { node, pos: $pos.before(depth), start: $pos.start(depth) }
+    }
+  }
+  return null
+}
+
+/** 先把光标放进这张表，再移动。命令靠当前选区认表，光标在外面时会直接失败。 */
+function reorderTable(view: ProseEditorView, tableEl: HTMLTableElement, kind: 'row' | 'col', from: number, to: number) {
+  if (from === to) return false
+  const found = tableFromElement(view, tableEl)
+  if (!found) return false
+  const map = TableMap.get(found.node)
+  if (from < 0 || to < 0) return false
+  if (kind === 'row' && (from >= map.height || to >= map.height)) return false
+  if (kind === 'col' && (from >= map.width || to >= map.width)) return false
+  const cell = found.start + map.positionAt(kind === 'row' ? from : 0, kind === 'col' ? from : 0, found.node) + 1
+  try {
+    view.dispatch(view.state.tr.setSelection(TextSelection.near(view.state.doc.resolve(cell))))
+  } catch {
+    return false
+  }
+  const command =
+    kind === 'row'
+      ? moveTableRow({ from, to, select: false, pos: cell })
+      : moveTableColumn({ from, to, select: false, pos: cell })
+  if (command(view.state, view.dispatch, view)) return true
+  const located = findTable(view.state.selection.$from)
+  if (!located) return false
+  const node = located.node
+  const pos = located.pos
+  if (kind === 'row') {
+    if (from >= node.childCount || to >= node.childCount) return false
+    const rows: ProseNode[] = []
+    for (let index = 0; index < node.childCount; index += 1) rows.push(node.child(index))
+    const [moved] = rows.splice(from, 1)
+    rows.splice(to, 0, moved)
+    view.dispatch(view.state.tr.replaceWith(pos, pos + node.nodeSize, node.type.create(node.attrs, rows, node.marks)))
+    return true
+  }
+  const width = TableMap.get(node).width
+  if (from >= width || to >= width) return false
+  if (!Array.from({ length: node.childCount }, (_, index) => node.child(index).childCount === width).every(Boolean)) {
+    return false
+  }
+  const rows: ProseNode[] = []
+  for (let rowIndex = 0; rowIndex < node.childCount; rowIndex += 1) {
+    const row = node.child(rowIndex)
+    const cells: ProseNode[] = []
+    for (let cellIndex = 0; cellIndex < row.childCount; cellIndex += 1) cells.push(row.child(cellIndex))
+    const [moved] = cells.splice(from, 1)
+    cells.splice(to, 0, moved)
+    rows.push(row.type.create(row.attrs, cells, row.marks))
+  }
+  view.dispatch(view.state.tr.replaceWith(pos, pos + node.nodeSize, node.type.create(node.attrs, rows, node.marks)))
+  return true
+}
+
+function selectTableCell(view: ProseEditorView, row: number, col: number) {
+  const located = locateTable(view.state)
+  if (!located) return false
+  const map = TableMap.get(located.node)
+  const r = Math.max(0, Math.min(map.height - 1, row))
+  const c = Math.max(0, Math.min(map.width - 1, col))
+  const pos = located.start + map.positionAt(r, c, located.node) + 1
+  try {
+    const selection = TextSelection.near(view.state.doc.resolve(pos))
+    view.dispatch(view.state.tr.setSelection(selection))
+    return true
+  } catch {
+    return false
+  }
+}
+
+function activeEditorActions(state: ProseEditorState): EditorAction[] {
+  const out: EditorAction[] = []
+  const { schema, selection } = state
+  const { $from, empty } = selection
+  const markAt = (name: string) => {
+    const type = schema.marks[name]
+    if (!type) return false
+  const { from, to } = selection
+    return empty ? !!type.isInSet($from.marks()) : state.doc.rangeHasMark(from, to, type)
+  }
+  if (markAt('strong')) out.push('bold')
+  if (markAt('em')) out.push('italic')
+  if (markAt('strike_through')) out.push('strike')
+  if (markAt('code_inline')) out.push('code')
+  if (markAt('link')) out.push('link')
+  if (!empty) {
+    state.doc.nodesBetween(selection.from, selection.to, (node) => {
+      if (node.type === schema.nodes.math_inline) out.push('math-inline')
+    })
+  } else if ($from.parent.type === schema.nodes.math_inline) {
+    out.push('math-inline')
+  }
+  for (let depth = $from.depth; depth > 0; depth -= 1) {
+    const node = $from.node(depth)
+    const name = node.type.name
+    if (name === 'heading') {
+      const level = Number(node.attrs.level) || 1
+      if (level >= 1 && level <= 6) out.push(`h${level}` as EditorAction)
+      break
+    }
+    if (name === 'paragraph') {
+      out.push('paragraph')
+      break
+    }
+    if (name === 'blockquote') {
+      out.push('quote')
+      break
+    }
+    if (name === 'code_block') {
+      out.push('codeblock')
+      break
+    }
+  }
+  for (let depth = $from.depth; depth > 0; depth -= 1) {
+    const node = $from.node(depth)
+    if (node.type.name === 'bullet_list') out.push('bullet')
+    if (node.type.name === 'ordered_list') out.push('ordered')
+    if (node.type === schema.nodes.list_item && node.attrs.checked != null) out.push('task')
+  }
+  return [...new Set(out)]
+}
+
+export function WysiwygEditor({
+  path,
+  markdown,
+  onChange,
+  editable = true,
+  partnerScrollRef,
+  onSplitScrollerReady,
+  splitAuthorityRef,
+  onProseMirrorRoot,
+  splitPane = false,
+  pauseRemoteSync = false,
+}: Props) {
+  const hostRef = useRef<HTMLDivElement>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const editableRef = useRef(editable)
+  editableRef.current = editable
+  const pathRef = useRef(path)
+  const onChangeRef = useRef(onChange)
+  const onSplitScrollerReadyRef = useRef(onSplitScrollerReady)
+  const onProseMirrorRootRef = useRef(onProseMirrorRoot)
+  const trackRef = useRef(false)
+  const splitPaneRef = useRef(splitPane)
+  splitPaneRef.current = splitPane
+  const pauseRemoteSyncRef = useRef(pauseRemoteSync)
+  pauseRemoteSyncRef.current = pauseRemoteSync
+  const lastEmitted = useRef(markdown)
+  /** 刚在正文里编辑（含 Ctrl+V）时，禁止用 store 整篇盖回编辑器 */
+  const localEditUntilRef = useRef(0)
+  const splitApplyRafRef = useRef(0)
+  const splitApplyTimerRef = useRef(0)
+  const lastSplitApplyRef = useRef(0)
+  const crepeRef = useRef<Crepe | null>(null)
+  const [ready, setReady] = useState(false)
+  const uiTheme = useWeft((s) => s.theme)
+  const [tableBar, setTableBar] = useState<{
+    left: number
+    top: number
+    width: number
+  } | null>(null)
+  const [tableMenu, setTableMenu] = useState(false)
+  const [gridMenu, setGridMenu] = useState(false)
+  const [gridHover, setGridHover] = useState<{ rows: number; cols: number } | null>(null)
+  const [tableSize, setTableSize] = useState<{ rows: number; cols: number } | null>(null)
+  const [inTable, setInTable] = useState(false)
+  const [editorMenu, setEditorMenu] = useState<{
+    x: number
+    y: number
+    active: EditorAction[]
+    mode?: 'doc' | 'code'
+  } | null>(null)
+  /** 右键菜单若来自代码块，记下那一个 CodeMirror，动作要作用在它上面 */
+  const menuCmRef = useRef<EditorView | null>(null)
+  /** 六点抓手点击后打开的块操作菜单；pos 为块起始位置 */
+  const [blockMenu, setBlockMenu] = useState<{ x: number; y: number; pos: number } | null>(null)
+  const [rowGrips, setRowGrips] = useState<{ index: number; x: number; y: number }[]>([])
+  const [colGrips, setColGrips] = useState<{ index: number; x: number; y: number }[]>([])
+  const [dropIndex, setDropIndex] = useState<number | null>(null)
+  const [nearRow, setNearRow] = useState<number | null>(null)
+  const [nearCol, setNearCol] = useState<number | null>(null)
+  const [dragPoint, setDragPoint] = useState<{ x: number; y: number } | null>(null)
+  const [dropLine, setDropLine] = useState<{ x: number; y: number; w: number; h: number } | null>(null)
+  const dragRef = useRef<{
+    kind: 'row' | 'col'
+    from: number
+    to: number
+    grab: number
+    slots: { start: number; size: number }[]
+  } | null>(null)
+  const tableRef = useRef<HTMLTableElement | null>(null)
+  const pinTableRef = useRef<HTMLTableElement | null>(null)
+  const syncTableBarRafRef = useRef<number | null>(null)
+
+  pathRef.current = path
+  onChangeRef.current = onChange
+  onSplitScrollerReadyRef.current = onSplitScrollerReady
+  onProseMirrorRootRef.current = onProseMirrorRoot
+
+  /** 六点抓手的块操作：以块起始位置为准，改动后落回合理的光标 */
+  const runBlockMenuAction = useCallback(
+    (action: 'insert-before' | 'insert-after' | 'duplicate' | 'cut' | 'delete', pos: number) => {
+      const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+      if (!view) return
+      const node = view.state.doc.nodeAt(pos)
+      if (!node) return
+
+      if (action === 'insert-before' || action === 'insert-after') {
+        const paragraph = view.state.schema.nodes.paragraph
+        if (!paragraph) return
+        const at = action === 'insert-before' ? pos : pos + node.nodeSize
+        const tr = view.state.tr.insert(at, paragraph.create())
+        tr.setSelection(TextSelection.near(tr.doc.resolve(at + 1), 1))
+        view.dispatch(tr.scrollIntoView())
+        view.focus()
+        return
+      }
+
+      if (action === 'duplicate') {
+        view.dispatch(view.state.tr.insert(pos + node.nodeSize, node).scrollIntoView())
+        view.focus()
+        return
+      }
+
+      if (action === 'delete') {
+        const tr = view.state.tr.delete(pos, pos + node.nodeSize)
+        tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(pos, tr.doc.content.size)), -1))
+        view.dispatch(tr.scrollIntoView())
+        view.focus()
+        return
+      }
+
+      // 剪切：先把这一块写成 Markdown 放进剪贴板，成功后再删
+      const markdown = crepeRef.current?.editor.action(getMarkdown({ from: pos, to: pos + node.nodeSize })) ?? ''
+      void writeClipboardText(markdown).then((ok) => {
+        if (!ok) return
+        const live = view.state.doc.nodeAt(pos)
+        if (!live) return
+        const tr = view.state.tr.delete(pos, pos + live.nodeSize)
+        tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(pos, tr.doc.content.size)), -1))
+        view.dispatch(tr.scrollIntoView())
+        view.focus()
+      })
+    },
+    []
+  )
+
+  // 代码块语言选择器：输入过滤，回车确认后收起，列表贴在按钮下沿、不伸出编辑区
+  useEffect(() => {
+    const currentName = (picker: HTMLElement) => {
+      const button = picker.parentElement?.querySelector<HTMLButtonElement>('.language-button')
+      if (!button) return ''
+      const inline = inlineLangInput(button)
+      const draft = langDrafts.get(button)?.value
+      if (draft?.trim()) return draft.trim()
+      if (inline?.value.trim()) return inline.value.trim()
+      return readLanguageButtonLabel(button)
+    }
+    /** 程序化关菜单时抑制 onPickerOpen，否则 click 会把下拉又打开 */
+    const closeLanguageButton = (button: HTMLButtonElement) => {
+      if (button.dataset.expanded !== 'true') return
+      button.dataset.weftPickerSuppressOpen = '1'
+      button.click()
+      window.requestAnimationFrame(() => {
+        delete button.dataset.weftPickerSuppressOpen
+      })
+    }
+    const closePicker = (picker: HTMLElement) => {
+      const button = picker.parentElement?.querySelector<HTMLButtonElement>('.language-button')
+      if (button) closeLanguageButton(button)
+    }
+  /** 同时只保留一个语言菜单；keep 为当前要打开的那颗按钮 */
+    const closeOtherLanguagePickers = (keep?: HTMLButtonElement | null) => {
+      document
+        .querySelectorAll<HTMLButtonElement>('.milkdown .language-button[data-expanded="true"]')
+        .forEach((button) => {
+          if (keep && button === keep) return
+          const picker = button.parentElement?.querySelector<HTMLElement>('.language-picker')
+          if (picker) clearPickerPosition(picker)
+          detachInlineLanguage(button)
+          closeLanguageButton(button)
+        })
+    }
+    const clearPanelPosition = (panel: HTMLElement) => {
+      panel.style.position = ''
+      panel.style.left = ''
+      panel.style.top = ''
+      panel.style.right = ''
+      panel.style.bottom = ''
+      panel.style.zIndex = ''
+    }
+    const clearPickerPosition = (picker: HTMLElement) => {
+      pinPickerShell(picker)
+      const panel = picker.querySelector<HTMLElement>('.list-wrapper')
+      if (panel) clearPanelPosition(panel)
+    }
+    const hiddenPickerSearch = (picker: HTMLElement) =>
+      picker.querySelector<HTMLInputElement>('.search-input')
+
+    const languageMatchesQuery = (name: string, query: string) => languageNameMatches(name, query)
+
+    /** Crepe 会把「当前语言」强行排在最前，即使不匹配搜索词；这里按输入再筛一遍 */
+    const pickerFromTarget = (target: HTMLElement) => {
+      const inPicker = target.closest<HTMLElement>('.milkdown .language-picker')
+      if (inPicker) return inPicker
+      if (target.classList.contains('weft-lang-inline')) {
+        return target.parentElement?.querySelector<HTMLElement>('.language-picker') ?? null
+      }
+      return null
+    }
+
+    const visibleLanguageItems = (picker: HTMLElement) =>
+      Array.from(
+        picker.querySelectorAll<HTMLElement>('.language-list-item:not(.no-result)')
+      ).filter((item) => !item.hidden && item.style.display !== 'none')
+
+    const applyLanguageFilterUI = (picker: HTMLElement, query: string) => {
+      const q = query.trim()
+      const items = picker.querySelectorAll<HTMLElement>('.language-list-item:not(.no-result)')
+      let visible = 0
+      items.forEach((item) => {
+        const name = (item.dataset.language ?? item.textContent ?? '').trim()
+        const match = languageMatchesQuery(name, q)
+        item.style.display = match ? '' : 'none'
+        item.hidden = !match
+        item.tabIndex = match ? 0 : -1
+        if (match) visible++
+      })
+      const list = picker.querySelector<HTMLElement>('.language-list')
+      let empty = picker.querySelector<HTMLElement>('.language-list-item.no-result')
+      if (!empty && list && q.length > 0 && visible === 0) {
+        empty = document.createElement('li')
+        empty.className = 'language-list-item no-result'
+        empty.textContent = '没有匹配的语言'
+        list.appendChild(empty)
+      }
+      if (empty) {
+        const show = q.length > 0 && visible === 0
+        empty.style.display = show ? '' : 'none'
+        empty.hidden = !show
+      }
+    }
+
+    /** 别把搜索词写进 Crepe 的隐藏框。它会把「当前语言」从结果里拿掉，powershell 这种只命中自己的词就会变成没有匹配 */
+    const syncPickerFilter = (picker: HTMLElement, query: string) => {
+      const hidden = hiddenPickerSearch(picker)
+      if (hidden && hidden.value) {
+        hidden.value = ''
+        hidden.dispatchEvent(new Event('input', { bubbles: true }))
+      }
+      if (picker.dataset.weftFilterWatch !== '1') {
+        picker.dataset.weftFilterWatch = '1'
+        const observer = new MutationObserver(() => {
+          if (picker.dataset.weftFiltering === '1') return
+          const button = picker.parentElement?.querySelector<HTMLButtonElement>('.language-button')
+          const inline = button ? inlineLangInput(button) : null
+          picker.dataset.weftFiltering = '1'
+          applyLanguageFilterUI(picker, inline?.value ?? '')
+          picker.dataset.weftFiltering = '0'
+        })
+        observer.observe(picker, { childList: true, subtree: true })
+      }
+      picker.dataset.weftFiltering = '1'
+      applyLanguageFilterUI(picker, query)
+      picker.dataset.weftFiltering = '0'
+      window.requestAnimationFrame(() => {
+        if (!picker.isConnected) return
+        picker.dataset.weftFiltering = '1'
+        applyLanguageFilterUI(picker, query)
+        picker.dataset.weftFiltering = '0'
+      })
+    }
+
+    const langDrafts = new WeakMap<HTMLButtonElement, { value: string; sel: number }>()
+    const langInlineMap = new WeakMap<HTMLButtonElement, HTMLInputElement>()
+    const inlineLangInput = (button: HTMLButtonElement) => {
+      const mapped = langInlineMap.get(button)
+      if (mapped?.isConnected) return mapped
+      return null
+    }
+
+    const lockLanguageButtonWidth = (button: HTMLButtonElement) => {
+      const width = Math.round(button.getBoundingClientRect().width)
+      if (width <= 0) return
+      button.dataset.weftLangWidth = String(width)
+      button.style.width = `${width}px`
+      button.style.minWidth = `${width}px`
+      button.style.maxWidth = `${width}px`
+    }
+
+    const unlockLanguageButtonWidth = (button: HTMLButtonElement) => {
+      button.style.removeProperty('width')
+      button.style.removeProperty('min-width')
+      button.style.removeProperty('max-width')
+      delete button.dataset.weftLangWidth
+    }
+
+    const placeInlineOverButton = (button: HTMLButtonElement, input: HTMLInputElement) => {
+      const tools = button.parentElement
+      if (!tools) return
+      const gap = button.getBoundingClientRect()
+      const host = tools.getBoundingClientRect()
+      const icon = button.querySelector('.expand-icon')
+      const iconW = icon?.getBoundingClientRect().width ?? 14
+      const textW = Math.max(28, Math.round(gap.width - iconW - 2))
+      input.style.top = `${Math.round(gap.top - host.top)}px`
+      input.style.left = `${Math.round(gap.left - host.left)}px`
+      input.style.height = '24px'
+      input.style.width = `${textW}px`
+      input.style.fontSize = '11px'
+    }
+
+    const detachInlineLanguage = (button: HTMLButtonElement) => {
+      const input = langInlineMap.get(button)
+      input?.remove()
+      langInlineMap.delete(button)
+      langDrafts.delete(button)
+      delete button.dataset.weftEditing
+      unlockLanguageButtonWidth(button)
+    }
+
+    const readLanguageButtonLabel = (button: HTMLButtonElement) => {
+      for (const node of button.childNodes) {
+        if (node.nodeType === Node.TEXT_NODE) {
+          const text = node.textContent?.trim() ?? ''
+          if (text) return text
+        }
+      }
+      return 'text'
+    }
+
+    /** 选中语言后必须拆掉行内输入框，否则会一直留着筛选时打的字（如 java） */
+    const finalizeLanguagePicker = (button: HTMLButtonElement, picker: HTMLElement) => {
+      const hidden = hiddenPickerSearch(picker)
+      if (hidden) hidden.value = ''
+      clearPickerPosition(picker)
+      detachInlineLanguage(button)
+      closeLanguageButton(button)
+    }
+
+    const commitInlineLanguage = (button: HTMLButtonElement, picker: HTMLElement) => {
+      const input = inlineLangInput(button)
+      const query = input?.value.trim() ?? ''
+      if (!query) {
+        closePicker(picker)
+        finalizeLanguagePicker(button, picker)
+        return
+      }
+      const chosen = bestItem(picker, query)
+      if (chosen) {
+        chosen.click()
+        finalizeLanguagePicker(button, picker)
+        return
+      }
+      const items = picker.querySelectorAll<HTMLElement>('.language-list-item:not(.no-result)')
+      const exact = Array.from(items).find(
+        (item) =>
+          (item.dataset.language ?? item.textContent ?? '').trim().toLowerCase() === query.toLowerCase()
+      )
+      if (exact) {
+        exact.click()
+        finalizeLanguagePicker(button, picker)
+      } else {
+        closePicker(picker)
+        finalizeLanguagePicker(button, picker)
+      }
+    }
+
+    const ensureInlineLanguageInput = (button: HTMLButtonElement) => {
+      const picker = button.parentElement?.querySelector<HTMLElement>('.language-picker')
+      const tools = button.parentElement
+      if (!picker || !tools) return
+      if (button.dataset.expanded !== 'true') {
+        detachInlineLanguage(button)
+        return
+      }
+      let input = inlineLangInput(button)
+      const draft = langDrafts.get(button)
+      // 语言为空时输入框从空开始（"Text" 只是展示占位，不是真的语言）
+      const blockLang = button.closest<HTMLElement>('.milkdown-code-block')?.dataset.weftLang
+      const current = draft?.value ?? (blockLang === '' ? '' : readLanguageButtonLabel(button))
+      const isNew = !input
+      if (!input) {
+        input = document.createElement('input')
+        input.type = 'text'
+        input.className = 'weft-lang-inline'
+        input.spellcheck = false
+        input.autocomplete = 'off'
+        input.setAttribute('aria-label', '代码块语言')
+        tools.appendChild(input)
+        langInlineMap.set(button, input)
+        input.addEventListener('input', () => {
+          const value = input!.value
+          langDrafts.set(button, {
+            value,
+            sel: input!.selectionStart ?? value.length,
+          })
+          syncPickerFilter(picker, value)
+        })
+        input.addEventListener('keydown', (event) => {
+          if (event.key === 'Enter') {
+            event.preventDefault()
+            event.stopPropagation()
+            commitInlineLanguage(button, picker)
+          } else if (event.key === 'Escape') {
+            event.preventDefault()
+            event.stopPropagation()
+            closePicker(picker)
+          }
+        })
+        input.addEventListener('click', (event) => event.stopPropagation())
+        input.addEventListener('mousedown', (event) => event.stopPropagation())
+      }
+      lockLanguageButtonWidth(button)
+      button.dataset.weftEditing = '1'
+      input.value = current
+      placeInlineOverButton(button, input)
+      if (isNew) syncPickerFilter(picker, current)
+      else syncPickerFilter(picker, input.value)
+      const sel = draft?.sel ?? current.length
+      window.requestAnimationFrame(() => {
+        input!.focus({ preventScroll: true })
+        // 刚打开时全选已有语言，直接输入即替换；有草稿则回到上次光标位置
+        if (draft) input!.setSelectionRange(sel, sel)
+        else input!.setSelectionRange(0, current.length)
+      })
+    }
+    const onPickerTypeIn = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return
+      if (event.metaKey || event.ctrlKey || event.altKey) return
+      if (event.key.length !== 1) return
+      const button = document.querySelector<HTMLButtonElement>('.milkdown .language-button[data-expanded="true"]')
+      if (!button) return
+      const input = inlineLangInput(button)
+      if (!input) return
+      const target = event.target as HTMLElement | null
+      if (target === input) return
+      const block = button.closest('.milkdown-code-block')
+      if (!block?.contains(target ?? null)) return
+      if (target?.closest('.cm-editor')) return
+      event.preventDefault()
+      event.stopPropagation()
+      input.focus({ preventScroll: true })
+      const start = input.selectionStart ?? input.value.length
+      const end = input.selectionEnd ?? input.value.length
+      input.value = input.value.slice(0, start) + event.key + input.value.slice(end)
+      const cursor = start + 1
+      input.setSelectionRange(cursor, cursor)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    /** Crepe 会把 left/top 写在 .language-picker 上；编辑器滚动区有 container-type，fixed 会错位 */
+    const pinPickerShell = (picker: HTMLElement) => {
+      picker.style.removeProperty('left')
+      picker.style.removeProperty('top')
+      picker.style.removeProperty('bottom')
+      picker.style.removeProperty('position')
+      picker.style.setProperty('top', 'calc(100% + 4px)', 'important')
+      picker.style.setProperty('right', '0', 'important')
+      picker.style.setProperty('left', 'auto', 'important')
+    }
+    const placePicker = (picker: HTMLElement) => {
+      const button = picker.parentElement?.querySelector<HTMLElement>('.language-button')
+      const panel = picker.querySelector<HTMLElement>('.list-wrapper')
+      if (!button || button.dataset.expanded !== 'true' || !panel) return
+      pinPickerShell(picker)
+      clearPanelPosition(panel)
+      panel.style.removeProperty('width')
+      panel.style.removeProperty('min-width')
+      panel.style.removeProperty('max-width')
+    }
+    const repositionOpenPickers = () => {
+      document.querySelectorAll<HTMLButtonElement>('.milkdown .language-button[data-expanded="true"]').forEach((button) => {
+        const picker = button.parentElement?.querySelector<HTMLElement>('.language-picker')
+        if (picker) placePicker(picker)
+        const input = inlineLangInput(button)
+        if (input) placeInlineOverButton(button, input)
+      })
+    }
+    const bestItem = (picker: HTMLElement, query: string) => {
+      const items = visibleLanguageItems(picker)
+      const q = query.trim().toLowerCase()
+      const rank = (item: HTMLElement) => {
+        const name = (item.dataset.language ?? item.textContent ?? '').trim().toLowerCase()
+        if (!q) return item.getAttribute('aria-selected') === 'true' ? 0 : 3
+        if (name === q) return 0
+        if (name.startsWith(q)) return 1
+        if (languageMatchesQuery(name, q)) return 2
+        return 9
+      }
+      return items
+        .map((item) => ({ item, rank: rank(item) }))
+        .filter((entry) => entry.rank < 9)
+        .sort((a, b) => a.rank - b.rank)[0]?.item
+    }
+    const onPickerKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null
+      if (!target) return
+      const picker = pickerFromTarget(target)
+      if (!picker) return
+      placePicker(picker)
+      const items = visibleLanguageItems(picker)
+      const button = picker.parentElement?.querySelector<HTMLButtonElement>('.language-button')
+      const inline = button ? inlineLangInput(button) : null
+
+      if (target.classList.contains('weft-lang-inline')) {
+        if (event.key === 'ArrowDown' && items.length) {
+          event.preventDefault()
+          event.stopPropagation()
+          items[0].focus()
+        } else if (event.key === 'ArrowUp' && items.length) {
+          event.preventDefault()
+          event.stopPropagation()
+          items[items.length - 1].focus()
+        }
+        return
+      }
+
+      if (target.classList.contains('language-list-item')) {
+        const index = items.indexOf(target)
+        if (event.key === 'ArrowDown') {
+          event.preventDefault()
+          if (index >= items.length - 1) {
+            inline?.focus()
+          } else {
+            items[index + 1]?.focus()
+          }
+        } else if (event.key === 'ArrowUp') {
+          event.preventDefault()
+          if (index <= 0) {
+            inline?.focus()
+          } else {
+            items[index - 1]?.focus()
+          }
+        } else if (event.key === 'Enter') {
+          event.preventDefault()
+          event.stopPropagation()
+          target.click()
+          if (button) finalizeLanguagePicker(button, picker)
+        } else if (event.key === 'Escape') {
+          event.preventDefault()
+          event.stopPropagation()
+          closePicker(picker)
+        }
+      }
+    }
+    const onPickerInput = (event: Event) => {
+      const target = event.target as HTMLElement | null
+      const picker = target?.closest<HTMLElement>('.milkdown .language-picker')
+      if (!picker) return
+      window.requestAnimationFrame(() => {
+        const button = picker.parentElement?.querySelector<HTMLButtonElement>('.language-button')
+        const inline = button ? inlineLangInput(button) : null
+        const query = inline?.value ?? ''
+        applyLanguageFilterUI(picker, query)
+        placePicker(picker)
+      })
+    }
+    const onPickerOutside = (event: Event) => {
+      const target = event.target as HTMLElement | null
+      document.querySelectorAll<HTMLButtonElement>('.milkdown .language-button[data-expanded="true"]').forEach((button) => {
+        const picker = button.parentElement?.querySelector<HTMLElement>('.language-picker')
+        const inline = inlineLangInput(button)
+        if (!picker || !target) return
+        if (button.contains(target) || picker.contains(target) || target === inline) return
+        const block = button.closest('.milkdown-code-block')
+        const inSameBlockEditor = Boolean(block && target.closest('.cm-editor') && block.contains(target))
+        if (!inSameBlockEditor) commitInlineLanguage(button, picker)
+        else finalizeLanguagePicker(button, picker)
+      })
+    }
+    const syncPickerOpen = (button: HTMLButtonElement) => {
+      const picker = button.parentElement?.querySelector<HTMLElement>('.language-picker')
+      if (!picker) return
+      if (button.dataset.expanded !== 'true') {
+        clearPickerPosition(picker)
+        detachInlineLanguage(button)
+        return
+      }
+      closeOtherLanguagePickers(button)
+      placePicker(picker)
+      ensureInlineLanguageInput(button)
+    }
+    const onLanguageButtonDown = (event: Event) => {
+      const target = event.target as HTMLElement | null
+      const button = target?.closest<HTMLButtonElement>('.milkdown .language-button')
+      if (!button || target?.classList.contains('weft-lang-inline')) return
+      if (button.dataset.expanded !== 'true') {
+        closeOtherLanguagePickers(button)
+        lockLanguageButtonWidth(button)
+      }
+    }
+    const onLanguageListPick = (event: Event) => {
+      const target = event.target as HTMLElement | null
+      const item = target?.closest<HTMLElement>('.language-list-item:not(.no-result)')
+      if (!item) return
+      const picker = item.closest<HTMLElement>('.language-picker')
+      const button = picker?.parentElement?.querySelector<HTMLButtonElement>('.language-button')
+      if (!button || !picker) return
+      window.requestAnimationFrame(() => finalizeLanguagePicker(button, picker))
+    }
+    const onPickerOpen = (event: Event) => {
+      const target = event.target as HTMLElement | null
+      const button = target?.closest<HTMLButtonElement>('.milkdown .language-button')
+      if (!button || target?.classList.contains('weft-lang-inline')) return
+      if (button.dataset.weftPickerSuppressOpen === '1') return
+      if (button.dataset.expanded === 'true') closeOtherLanguagePickers(button)
+      if (!button.dataset.weftLangWidth) lockLanguageButtonWidth(button)
+      window.requestAnimationFrame(() => syncPickerOpen(button))
+    }
+    document.addEventListener('mousedown', onLanguageButtonDown, true)
+    document.addEventListener('keydown', onPickerTypeIn, true)
+    document.addEventListener('keydown', onPickerKey, true)
+    document.addEventListener('input', onPickerInput, true)
+    document.addEventListener('click', onPickerOutside, true)
+    document.addEventListener('click', onLanguageListPick, true)
+    document.addEventListener('click', onPickerOpen, true)
+    window.addEventListener('resize', repositionOpenPickers)
+    window.addEventListener('scroll', repositionOpenPickers, true)
+    return () => {
+      document.removeEventListener('mousedown', onLanguageButtonDown, true)
+      document.removeEventListener('keydown', onPickerTypeIn, true)
+      document.removeEventListener('keydown', onPickerKey, true)
+      document.removeEventListener('input', onPickerInput, true)
+      document.removeEventListener('click', onPickerOutside, true)
+      document.removeEventListener('click', onLanguageListPick, true)
+      document.removeEventListener('click', onPickerOpen, true)
+      window.removeEventListener('resize', repositionOpenPickers)
+      window.removeEventListener('scroll', repositionOpenPickers, true)
+      document.querySelectorAll<HTMLButtonElement>('.milkdown .language-button').forEach(detachInlineLanguage)
+    }
+  }, [])
+
+  // Typora 式：工具条是表格顶边的一条，宽度和表格一致，左右端与表格对齐
+  const syncTableBar = useCallback(() => {
+    const table = tableRef.current
+    if (!table || !table.isConnected) {
+      setTableBar(null)
+      setTableSize(null)
+      setRowGrips([])
+      setColGrips([])
+      return
+    }
+    const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+    const fromDoc = view ? tableMapSize(view.state) : null
+    setTableSize(
+      fromDoc ?? { rows: table.rows.length, cols: table.rows[0]?.cells.length ?? 0 }
+    )
+    const box = table.getBoundingClientRect()
+    if (box.width < 40 || box.bottom < 24 || box.top > window.innerHeight - 8) {
+      setTableBar(null)
+      setRowGrips([])
+      setColGrips([])
+      return
+    }
+    const width = Math.round(box.width)
+    const bar = {
+      left: Math.round(Math.max(8, Math.min(box.left, window.innerWidth - width - 8))),
+      // 胶囊在表格上方 6px，贴顶时留出高度避免被裁切
+      top: Math.max(36, Math.round(box.top)),
+      width,
+    }
+    setTableBar((prev) =>
+      prev && prev.left === bar.left && prev.top === bar.top && prev.width === bar.width ? prev : bar
+    )
+    setRowGrips(
+      Array.from(table.rows).map((row, index) => {
+        const rect = row.getBoundingClientRect()
+        return { index, x: Math.round(rect.left - 18), y: Math.round(rect.top + rect.height / 2) }
+      })
+    )
+    const head = table.rows[0]
+    setColGrips(
+      head
+        ? Array.from(head.cells).map((cell, index) => {
+            const rect = cell.getBoundingClientRect()
+            // 贴在表格上沿的边线上，不要缩进到表头单元格里
+            return { index, x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top) }
+          })
+        : []
+    )
+  }, [])
+
+  const scheduleSyncTableBar = useCallback(() => {
+    if (syncTableBarRafRef.current != null) return
+    syncTableBarRafRef.current = window.requestAnimationFrame(() => {
+      syncTableBarRafRef.current = null
+      syncTableBar()
+    })
+  }, [syncTableBar])
+
+  useEffect(() => {
+    const host = hostRef.current
+    const scroller = scrollRef.current
+    if (!host) return
+    let disposed = false
+    let created = false
+    let initializing = true
+    let editor: Crepe | null = null
+    let registeredView: ProseEditorView | null = null
+    let disposeBlankClick: (() => void) | null = null
+    let disposeHeadingHover: (() => void) | null = null
+    const getFoldView = () => {
+      const crepe = crepeRef.current
+      if (!crepe) return null
+      try {
+        return crepe.editor.ctx.get(editorViewCtx)
+      } catch {
+        return null
+      }
+    }
+    trackRef.current = false
+
+    const onCodeCopyClick = (event: MouseEvent) => {
+      const btn = (event.target as HTMLElement).closest('.copy-button')
+      if (!(btn instanceof HTMLButtonElement) || !host.contains(btn)) return
+      event.preventDefault()
+      event.stopPropagation()
+      const block = btn.closest('.milkdown-code-block')
+      const cmRoot = block?.querySelector('.cm-editor')
+      const cm = cmRoot ? EditorView.findFromDOM(cmRoot as HTMLElement) : null
+      const text = cm?.state.doc.toString() ?? block?.querySelector('.cm-content')?.textContent ?? ''
+      if (!text) {
+        useWeft.getState().showToast('没有可复制的内容', 'error')
+        return
+      }
+      void writeClipboardText(text).then((ok) => {
+        if (!ok) {
+          useWeft.getState().showToast('复制失败', 'error')
+          return
+        }
+        useWeft.getState().showToast('已复制')
+        const block = btn.closest('.milkdown-code-block')
+        if (!(block instanceof HTMLElement)) return
+        block.classList.add('is-copied')
+        const pending = Number(block.dataset.copyTimer || 0)
+        if (pending) window.clearTimeout(pending)
+        const timer = window.setTimeout(() => {
+          block.classList.remove('is-copied')
+          delete block.dataset.copyTimer
+        }, 1400)
+        block.dataset.copyTimer = String(timer)
+      })
+    }
+    const markLinkCopied = (preview: HTMLElement) => {
+      preview.classList.add('is-copied')
+      const pending = Number(preview.dataset.copyTimer || 0)
+      if (pending) window.clearTimeout(pending)
+      const timer = window.setTimeout(() => {
+        preview.classList.remove('is-copied')
+        delete preview.dataset.copyTimer
+      }, 1400)
+      preview.dataset.copyTimer = String(timer)
+    }
+
+    const onLinkCopy = (event: PointerEvent) => {
+      const icon = (event.target as HTMLElement | null)?.closest(
+        '.milkdown-link-preview .link-icon, .milkdown-link-edit .link-icon'
+      )
+      if (!(icon instanceof HTMLElement)) return
+      const preview = icon.closest('.milkdown-link-preview, .milkdown-link-edit')
+      if (!(preview instanceof HTMLElement)) return
+      const field = preview.querySelector('.input-area')
+      const href =
+        (field instanceof HTMLInputElement ? field.value.trim() : '') ||
+        preview.querySelector('.link-display')?.textContent?.trim() ||
+        ''
+      if (!href) return
+      void writeClipboardText(href).then((ok) => {
+        if (!ok) {
+          useWeft.getState().showToast('复制失败', 'error')
+          return
+        }
+        markLinkCopied(preview)
+        useWeft.getState().showToast('已复制')
+      })
+    }
+
+    const fitLinkInput = (input: HTMLInputElement) => {
+      if (typeof CSS !== 'undefined' && CSS.supports('field-sizing', 'content')) {
+        input.style.width = ''
+        return
+      }
+      const text = input.value || input.placeholder || ''
+      const probe = document.createElement('span')
+      const style = getComputedStyle(input)
+      probe.textContent = text || ' '
+      probe.style.cssText = `position:fixed;left:-9999px;top:0;visibility:hidden;white-space:pre;font:${style.fontSize} ${style.fontFamily};letter-spacing:${style.letterSpacing}`
+      document.body.appendChild(probe)
+      const width = Math.ceil(probe.getBoundingClientRect().width) + 4
+      probe.remove()
+      input.style.width = `${Math.min(280, Math.max(36, width))}px`
+    }
+
+    const onLinkInput = (event: Event) => {
+      const input = event.target
+      if (!(input instanceof HTMLInputElement)) return
+      if (!input.classList.contains('input-area') || !input.closest('.milkdown-link-edit')) return
+      fitLinkInput(input)
+    }
+
+    const onLinkTipHint = (event: Event) => {
+      const target = event.target as HTMLElement | null
+      const captionBtn = target?.closest('.milkdown-image-block .operation .operation-item')
+      if (captionBtn instanceof HTMLElement && !captionBtn.dataset.hint) {
+        captionBtn.title = '编辑图注'
+        captionBtn.dataset.hint = '1'
+      }
+      const el = target?.closest(
+        '.milkdown-link-preview .link-icon, .milkdown-link-preview .link-edit-button, .milkdown-link-preview .link-remove-button'
+      )
+      if (!(el instanceof HTMLElement) || el.dataset.hint) return
+      el.title = el.classList.contains('link-icon')
+        ? '复制链接'
+        : el.classList.contains('link-edit-button')
+          ? '编辑链接'
+          : '取消链接'
+      el.dataset.hint = '1'
+    }
+
+    host.addEventListener('click', onCodeCopyClick, true)
+    document.addEventListener('pointerdown', onLinkCopy)
+    document.addEventListener('pointerover', onLinkTipHint)
+    document.addEventListener('focusin', onLinkInput)
+    document.addEventListener('input', onLinkInput)
+
+    void (async () => {
+      const languages = await loadEditorLanguages()
+      if (disposed) return
+      const crepe = new Crepe({
+      root: host,
+      defaultValue: markdown,
+      features: {
+        [Crepe.Feature.TopBar]: false,
+        [Crepe.Feature.AI]: false,
+      },
+      featureConfigs: {
+        [Crepe.Feature.BlockEdit]: {
+          blockHandle: {
+            getOffset: () => 4,
+            getPosition: weftBlockHandlePosition,
+            getPlacement: weftBlockHandlePlacement,
+            floatingUIOptions: weftBlockHandleFloating,
+          },
+        },
+        [Crepe.Feature.Placeholder]: { text: '开始书写，或按 / 唤起命令…', mode: 'block' },
+        // 拖拽落点指示线：Crepe 默认 color=false，等于不显示，这里用主题色
+        // virtual=false：虚拟光标插件会把原生 caret 透明掉，再按 DOM 选区 rect 自己画，
+        // 行内代码 / 行内公式里 rect 取不到或被盖住，光标就整个看不见；改回原生 caret
+        [Crepe.Feature.Cursor]: { color: 'var(--accent)', width: 3, virtual: false },
+        [Crepe.Feature.Toolbar]: {
+          boldLabel: '加粗',
+          italicLabel: '斜体',
+          strikethroughLabel: '删除线',
+          codeLabel: '行内代码',
+          latexLabel: '行内公式',
+          linkLabel: '链接',
+        },
+        [Crepe.Feature.LinkTooltip]: {
+          inputPlaceholder: '粘贴链接',
+        },
+        [Crepe.Feature.CodeMirror]: {
+          theme: codeBlockTheme,
+          // 首屏就要带 drawSelection / Mod-a，勿等 create().then 再 patch（刷新后块内选区会缺样式）
+          extensions: weftCodeBlockExtensionPack(),
+          // 普通代码块：编辑态默认源码、阅读态默认预览；Mermaid / 块级公式由 mermaid 观察器强制首屏预览
+          previewOnlyByDefault: !editableRef.current,
+          previewLabel: '预览',
+          searchPlaceholder: '输入语言名…',
+          noResultText: '没有匹配的语言',
+          copyText: '复制',
+          onCopy: () => {},
+          previewToggleText: (only: boolean) => (only ? '编辑' : '预览'),
+          previewToggleButton: (only: boolean) => (only ? '编辑源码' : '预览'),
+          previewLoading: '正在绘制图表…',
+          renderPreview: (language: string, content: string) => {
+            return buildVisualBlockPreview(language, content)
+          },
+        },
+        [Crepe.Feature.ImageBlock]: {
+          blockCaptionPlaceholderText: '添加图注…',
+          onUpload: async (file: File) => {
+            const dataUrl = await readAsDataURL(file)
+            const docPath = pathRef.current
+            if (!docPath || docPath.startsWith('weft://')) return dataUrl
+            return bridge.fs.saveImage(docPath, dataUrl, file.name)
+          },
+          proxyDomURL: async (url: string) => {
+            if (/^(https?:|data:|blob:|weft:)/i.test(url)) return url
+            const docPath = pathRef.current
+            if (!docPath || docPath.startsWith('weft://')) return url
+            const base = docPath.replace(/[\\/][^\\/]*$/, '').replace(/\\/g, '/')
+            const absolute = url.startsWith('file://')
+              ? decodeURI(url.replace(/^file:\/\/\//, ''))
+              : joinPath(base, url)
+            try {
+              const base64 = await bridge.fs.readBase64(absolute)
+              return base64 ? `data:${mimeOf(absolute)};base64,${base64}` : url
+            } catch {
+              return url
+            }
+          },
+        },
+      },
+    })
+      editor = crepe
+      crepeRef.current = crepe
+
+      /** 必须在 LaTeX 等 feature 之后覆盖，否则 latex 会走内置 KaTeX HTML 而不是 weft-formula */
+      crepe.editor.config((ctx) => {
+        ctx.update(prosePluginsCtx, (prev) => [
+          ...prev,
+          weftProseCaretPlugin(),
+          createHeadingFoldPlugin(path),
+          createCodeFoldPlugin(path),
+        ])
+        ctx.update(codeBlockConfig.key, (prev) => ({
+          ...prev,
+          languages,
+          renderPreview: wrapCodeBlockRenderPreview(prev.renderPreview),
+        }))
+        ctx.update(blockConfig.key, (prev) => ({
+          ...prev,
+          filterNodes: weftBlockNodesFilter,
+        }))
+      })
+
+    crepe.on((listener) => {
+      listener.markdownUpdated((_ctx, next) => {
+        if (initializing) return
+        if (trackRef.current) return
+        /** 分屏：序列化会重排表格空格，只把真正的文字改动写回源码 */
+        const out = splitPaneRef.current ? reconcileSerializedMarkdown(lastEmitted.current, next) : next
+        if (out === lastEmitted.current) return
+        localEditUntilRef.current = Date.now() + 4000
+        lastEmitted.current = out
+        onChangeRef.current(out)
+      })
+      listener.selectionUpdated((ctx, selection) => {
+        if (disposed || !selection) return
+        const view = ctx.get(editorViewCtx)
+        if (!view?.state) return
+        if (isEditorPointerSelecting()) {
+          return
+        }
+        const anchor = view.domAtPos(selection.from).node
+        const element =
+          anchor.nodeType === 1 ? (anchor as HTMLElement) : (anchor.parentElement as HTMLElement | null)
+        const block = element?.closest('.ProseMirror > *') as HTMLElement | null
+        host.querySelectorAll('.is-current-block').forEach((node) => node.classList.remove('is-current-block'))
+        block?.classList.add('is-current-block')
+        syncCodeBlocksInSelection(view, host)
+        syncCodeBlockLanguageLabels(host)
+
+        if (!editableRef.current) {
+          tableRef.current = null
+          setInTable(false)
+          setTableBar(null)
+          return
+        }
+
+        // 工具条贴在整张表的上沿，左右端与表格对齐
+        try {
+          const selection = view.state.selection
+          const tableNode =
+            selection instanceof NodeSelection && selection.node.type.name === 'table'
+          let table =
+            (element?.closest('table') as HTMLTableElement | null) ??
+            (tableNode
+              ? (((view.nodeDOM(selection.from) as HTMLElement | null)?.closest('table') as
+                  | HTMLTableElement
+                  | null) ?? null)
+              : null)
+          // 点表格边线时是 CellSelection，domAtPos 可能落在表格外，沿选区祖先把表节点找回来
+          if (!table) {
+            const $from = selection.$from
+            for (let depth = $from.depth; depth > 0; depth -= 1) {
+              if ($from.node(depth).type.name !== 'table') continue
+              const dom = view.nodeDOM($from.before(depth)) as HTMLElement | null
+              table = (dom?.matches?.('table') ? dom : dom?.querySelector?.('table')) as
+                | HTMLTableElement
+                | null
+              break
+            }
+          }
+          // 选中文字时让位给 Milkdown 的格式条，否则两条会叠在一起，也没法给单元格内容加格式
+          const pickingText = selection instanceof TextSelection && !selection.empty
+          const inside = !!table && !pickingText
+          if (pickingText) {
+            tableRef.current = null
+            setInTable(false)
+            setTableBar(null)
+          } else if (inside && table) {
+            pinTableRef.current = table
+            tableRef.current = table
+            setInTable(true)
+            scheduleSyncTableBar()
+          } else if (pinTableRef.current?.isConnected) {
+            tableRef.current = pinTableRef.current
+            setInTable(true)
+            scheduleSyncTableBar()
+          } else {
+            tableRef.current = null
+            setInTable(false)
+            setTableBar(null)
+          }
+        } catch {
+          tableRef.current = null
+          setInTable(false)
+          setTableBar(null)
+        }
+      })
+    })
+
+    void crepe
+      .create()
+      .then(() => {
+      created = true
+      if (disposed) {
+        void crepe.destroy()
+        return
+      }
+      lastEmitted.current = crepe.getMarkdown()
+      initializing = false
+      try {
+        crepe.editor.ctx.update(blockConfig.key, (prev) => ({
+          ...prev,
+          filterNodes: weftBlockNodesFilter,
+        }))
+        const view = crepe.editor.ctx.get(editorViewCtx)
+        registeredView = view
+        registerProseView(path, view)
+        disposeBlankClick = installWeftBlankClick(view)
+        disposeHeadingHover = installHeadingRowHover(view)
+        setWeftProseViewGetter(() => {
+          const current = crepeRef.current
+          if (!current) return null
+          try {
+            return current.editor.ctx.get(editorViewCtx)
+          } catch {
+            return null
+          }
+        })
+        view.dom.setAttribute('spellcheck', 'false')
+        onProseMirrorRootRef.current?.(view.dom)
+        // 标题开头退格应并进上一行。Milkdown 默认会在这里降一级，表现为删掉一个 #
+        const keepHeading = proseKeymap({
+          Backspace: (state, dispatch, editorView) => {
+            const { $from, empty } = state.selection
+            if (!empty || $from.parentOffset !== 0 || $from.parent.type.name !== 'heading') return false
+            joinBackward(state, dispatch, editorView)
+            return true
+          },
+        })
+        // Ctrl+A 逐级选择：必须排在 Milkdown 的基础 keymap 前面，否则会被「直接全选」抢走
+        const weftSelectAll = proseKeymap({
+          'Mod-a': (state, dispatch) => {
+            const active = document.activeElement
+            if (active?.closest('.milkdown-code-block .cm-editor')) return false
+            const sel = state.selection
+            const doc = state.doc
+            // 层级边界先收拢到文本端点：单元格与其唯一段落、列表项与首段可能重合，
+            // 不先去重会出现「按了没反应」的一级
+            const snapStep = (step: SelectStep): SelectStep =>
+              step.from <= 0 && step.to >= doc.content.size
+                ? step
+                : {
+                    from: snapTextPos(doc, step.from, 1) ?? step.from,
+                    to: snapTextPos(doc, step.to, -1) ?? step.to,
+                  }
+            const next = selectAllSteps(state)
+              .map(snapStep)
+              .find((step) => sel.from > step.from || sel.to < step.to)
+            if (!next) return false
+            if (!dispatch) return true
+            const atEnd = next.from <= 0 && next.to >= doc.content.size
+            if (atEnd) {
+              dispatch(state.tr.setSelection(new AllSelection(doc)))
+            } else {
+              dispatch(state.tr.setSelection(TextSelection.create(doc, next.from, next.to)))
+            }
+            if (!atEnd) hintSelectAllNext()
+            return true
+          },
+        })
+        view.updateState(
+          view.state.reconfigure({
+            plugins: [
+              weftSelectAll,
+              ...view.state.plugins,
+              keepHeading,
+              createWeftSelectionSpanPlugin(() => hostRef.current),
+              createWeftHistorySyncPlugin(() =>
+                crepeRef.current
+                  ? {
+                      getMarkdown: () => crepeRef.current?.getMarkdown() ?? '',
+                      shouldEmit: () => !trackRef.current && !initializing,
+                      onMarkdown: (md) => {
+                        const out = splitPaneRef.current
+                          ? reconcileSerializedMarkdown(lastEmitted.current, md)
+                          : md
+                        if (out === lastEmitted.current) return
+                        localEditUntilRef.current = Date.now() + 4000
+                        lastEmitted.current = out
+                        onChangeRef.current(out)
+                      },
+                    }
+                  : null
+              ),
+            ],
+          })
+        )
+        const prev = view.props
+        view.setProps({
+          ...prev,
+          handleScrollToSelection: (editorView) => {
+            if (isEditorPointerSelecting()) return true
+            if (splitPaneRef.current) return true
+            return prev.handleScrollToSelection?.(editorView) ?? false
+          },
+          handleDOMEvents: {
+            ...prev.handleDOMEvents,
+            mousedown(view, event) {
+              if (prev.handleDOMEvents?.mousedown?.(view, event)) return true
+              if (!editableRef.current || event.button !== 0 || !event.shiftKey) return false
+              const target = event.target as HTMLElement
+              const block = target.closest('.milkdown-code-block')
+              if (!block || !host.contains(block)) return false
+              try {
+                const raw = view.posAtDOM(block, 0)
+                const $pos = view.state.doc.resolve(raw)
+                for (let depth = $pos.depth; depth > 0; depth -= 1) {
+                  if ($pos.node(depth).type.name !== 'code_block') continue
+                  const start = $pos.before(depth)
+                  const end = $pos.after(depth)
+                  const { anchor } = view.state.selection
+                  const newFrom = Math.min(anchor, start)
+                  const newTo = Math.max(anchor, end)
+                  if (newFrom === view.state.selection.from && newTo === view.state.selection.to) {
+                    return false
+                  }
+                  view.dispatch(
+                    view.state.tr.setSelection(TextSelection.create(view.state.doc, newFrom, newTo))
+                  )
+                  event.preventDefault()
+                  return true
+                }
+              } catch {
+                /* 忽略 */
+              }
+              return false
+            },
+          },
+        })
+      } catch (err) {
+        console.warn('[WysiwygEditor] selection plugin setup failed', err)
+      }
+      applyWeftCodeBlockMirrorTheme(crepe)
+      setReady(true)
+      crepe.setReadonly(!editableRef.current)
+      window.requestAnimationFrame(() => {
+        if (splitPaneRef.current) requestMermaidScan()
+        else refreshMermaid()
+        syncCodeBlockLanguageLabels(host)
+        syncCodeFoldButtons(host, getFoldView)
+      })
+      if (scroller) {
+        if (splitPaneRef.current) onSplitScrollerReadyRef.current?.()
+        else scroller.scrollTop = scrollMemory.get(path) ?? 0
+      }
+    })
+      .catch((error) => {
+        console.error('[WysiwygEditor] crepe.create failed', error)
+        initializing = false
+        if (!disposed) {
+          setReady(true)
+          useWeft.getState().showToast('编辑器准备失败，请刷新页面', 'error')
+        }
+      })
+    })().catch((error) => {
+      console.error('[WysiwygEditor] init failed', error)
+      if (!disposed) {
+        setReady(true)
+        useWeft.getState().showToast('编辑器准备失败，请刷新页面', 'error')
+      }
+    })
+
+    // 代码块由 Vue 异步渲染出来，结构变化时补一次语言占位标记（只扫新增节点，不跟整棵树）
+    const langObserver = new MutationObserver((records) => {
+      syncCodeFoldButtons(host, getFoldView)
+      for (const record of records) {
+        for (const node of Array.from(record.addedNodes)) {
+          if (!(node instanceof HTMLElement)) continue
+          if (node.matches?.('.milkdown-code-block') || node.querySelector?.('.milkdown-code-block')) {
+            syncCodeBlockLanguageLabels(host)
+            return
+          }
+        }
+      }
+    })
+    langObserver.observe(host, { childList: true, subtree: true })
+
+    return () => {
+      disposed = true
+      langObserver.disconnect()
+      host.removeEventListener('click', onCodeCopyClick, true)
+      document.removeEventListener('pointerdown', onLinkCopy)
+      document.removeEventListener('pointerover', onLinkTipHint)
+      document.removeEventListener('focusin', onLinkInput)
+      document.removeEventListener('input', onLinkInput)
+      if (scroller && !splitPaneRef.current) scrollMemory.set(path, scroller.scrollTop)
+      crepeRef.current = null
+      onProseMirrorRootRef.current?.(null)
+      if (created) {
+        disposeBlankClick?.()
+        disposeHeadingHover?.()
+        setWeftProseViewGetter(null)
+        if (registeredView) unregisterProseView(path, registeredView)
+        if (editor) void editor.destroy()
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [path])
+
+  useEffect(() => {
+    if (!splitPane || !ready) return
+    const el = scrollRef.current
+    if (partnerScrollRef && el) partnerScrollRef.current = el
+  }, [splitPane, ready, partnerScrollRef])
+
+  useEffect(() => {
+    const crepe = crepeRef.current
+    if (!crepe || !ready) return
+
+    const applyRemote = (force = false) => {
+      const host = hostRef.current
+      const proseFocused =
+        !!host &&
+        !!document.activeElement &&
+        host.contains(document.activeElement) &&
+        splitAuthorityRef?.current !== 'cm'
+      const liveMd = crepe.getMarkdown()
+      if (!force && proseFocused && shouldPauseEditorSync()) return
+      if (!force && pauseRemoteSyncRef.current) return
+      if (markdown === lastEmitted.current) return
+      if (markdown === liveMd) {
+        lastEmitted.current = markdown
+        return
+      }
+      // 单栏 + 焦点在正文：store 与 PM 不一致时以编辑器为准（典型于粘贴后 React 慢一拍）
+      if (!force && !splitPaneRef.current && proseFocused) {
+        if (Date.now() < localEditUntilRef.current || liveMd === lastEmitted.current) return
+      }
+      const view = crepe.editor.ctx.get(editorViewCtx)
+      const scroller = scrollRef.current
+      const scrollTop = scroller?.scrollTop ?? 0
+      /** 分屏时按视口顶部锚点校正滚动：正文上方高度变化才补偿，下方打字完全不动 */
+      let anchor: { pos: number; top: number } | null = null
+      if (scroller && splitPaneRef.current) {
+        try {
+          const rect = scroller.getBoundingClientRect()
+          const hit = view.posAtCoords({ left: rect.left + 12, top: rect.top + 2 })
+          const coords = hit ? view.coordsAtPos(hit.pos) : null
+          if (hit && coords) anchor = { pos: hit.pos, top: coords.top }
+        } catch {
+          /* 忽略 */
+        }
+      }
+      const holdRatio = scroller && splitPaneRef.current ? scrollRatioOf(scroller) : null
+      const priorMarkdown = crepe.getMarkdown()
+      const immutableBefore = splitPaneRef.current
+        ? immutableMarkdownFingerprint(priorMarkdown)
+        : ''
+      trackRef.current = true
+      let didReplace = false
+      const runReplace = () => {
+        if (splitPaneRef.current) {
+          crepe.editor.action(patchProseFromMarkdown(markdown))
+        } else {
+          crepe.editor.action(replaceAllPreservingUndo(markdown))
+        }
+        didReplace = true
+      }
+      const wrappedReplace = () => {
+        if (splitPaneRef.current) {
+          holdMermaidScanDuring(() => muteSplitScrollSync(runReplace))
+        } else {
+          runReplace()
+        }
+      }
+      wrappedReplace()
+      /** 左侧改稿引起的正文重排/重锚定，不要回传给左侧滚动 */
+      if (splitPaneRef.current) holdSplitScrollSync()
+      const finish = () => {
+        const release = () => {
+          if (scroller) {
+            muteSplitScrollSync(() => {
+              if (anchor) {
+                try {
+                  scroller.scrollTop = scrollTop + (view.coordsAtPos(anchor.pos).top - anchor.top)
+                  return
+                } catch {
+                  /* 锚点已随被替换的块消失，退回比例 */
+                }
+              }
+              if (holdRatio != null) applyScrollRatio(scroller, holdRatio)
+              else scroller.scrollTop = scrollTop
+            })
+          }
+          trackRef.current = false
+          if (didReplace) lastEmitted.current = markdown
+          if (splitPaneRef.current && didReplace) {
+            markSplitScrollMapDirtyDebounced()
+            const immutableAfter = immutableMarkdownFingerprint(markdown)
+            const shellHost = hostRef.current
+            if (immutableBefore !== immutableAfter) {
+              requestAnimationFrame(() => requestMermaidScan())
+            } else {
+              touchSplitPaneVisualShells(shellHost ?? document)
+            }
+          }
+        }
+        if (splitPaneRef.current) requestAnimationFrame(() => requestAnimationFrame(release))
+        else window.setTimeout(release, 40)
+      }
+      finish()
+    }
+
+    const proseHasAuthority = () => {
+      if (splitAuthorityRef?.current === 'prose') return true
+      const active = document.activeElement
+      const host = hostRef.current
+      return !!(host && active && host.contains(active))
+    }
+
+    /** 分屏左侧连续输入时按 ~90ms 节流应用，既实时又不让整篇解析拖慢按键 */
+    const SPLIT_APPLY_MIN_MS = 90
+    const queueRemote = () => {
+      if (splitPaneRef.current) {
+        if (splitApplyRafRef.current) window.cancelAnimationFrame(splitApplyRafRef.current)
+        splitApplyRafRef.current = 0
+        if (splitApplyTimerRef.current) window.clearTimeout(splitApplyTimerRef.current)
+        const delay = Math.max(
+          0,
+          SPLIT_APPLY_MIN_MS - (performance.now() - lastSplitApplyRef.current)
+        )
+        const fire = () => {
+          splitApplyRafRef.current = window.requestAnimationFrame(() => {
+            splitApplyRafRef.current = 0
+            lastSplitApplyRef.current = performance.now()
+            applyRemote()
+          })
+        }
+        if (delay <= 0) fire()
+        else splitApplyTimerRef.current = window.setTimeout(fire, delay)
+        return
+      }
+      applyRemote()
+    }
+
+    const crepeMd = markdown === lastEmitted.current ? markdown : crepe.getMarkdown()
+    if (markdown !== lastEmitted.current && markdown !== crepeMd) {
+      queueRemote()
+    } else if (markdown === crepeMd) {
+      lastEmitted.current = markdown
+    }
+    const endSel = onEditorSelectionEnd(() => {
+      if (!splitPaneRef.current) return
+      requestAnimationFrame(() => applyRemote(true))
+    })
+    return () => {
+      endSel()
+      if (splitApplyRafRef.current) window.cancelAnimationFrame(splitApplyRafRef.current)
+      if (splitApplyTimerRef.current) window.clearTimeout(splitApplyTimerRef.current)
+    }
+  }, [markdown, ready, splitPane, pauseRemoteSync])
+
+  useEffect(() => {
+    const crepe = crepeRef.current
+    if (!crepe || !ready) return
+    crepe.setReadonly(!editable)
+    if (!editable) {
+      setEditorMenu(null)
+      menuCmRef.current = null
+      setInTable(false)
+      setTableBar(null)
+    }
+  }, [editable, ready])
+
+  useEffect(() => {
+    const crepe = crepeRef.current
+    if (!crepe || !ready) return
+    applyWeftCodeBlockMirrorTheme(crepe)
+  }, [uiTheme, ready])
+
+  useEffect(() => {
+    const scroller = scrollRef.current
+    const onScroll = () => {
+      const crepe = crepeRef.current
+      if (scroller && crepe?.editor && !splitPaneRef.current)
+        scrollMemory.set(pathRef.current, scroller.scrollTop)
+      if (tableRef.current) syncTableBar()
+    }
+    scroller?.addEventListener('scroll', onScroll, { passive: true })
+    window.addEventListener('resize', onScroll)
+    return () => {
+      scroller?.removeEventListener('scroll', onScroll)
+      window.removeEventListener('resize', onScroll)
+    }
+  }, [syncTableBar])
+
+  // 语言列表滚到头之后，把滚轮交给外层文档。代码块不再拦截，避免页面顿一下又弹回去
+  useEffect(() => {
+    const scroller = scrollRef.current
+    if (!scroller) return
+    const onWheel = (event: WheelEvent) => {
+      if (!event.deltaY || event.ctrlKey) return
+      const inner = (event.target as HTMLElement | null)?.closest('.language-list')
+      if (!(inner instanceof HTMLElement) || !scroller.contains(inner)) return
+      const max = inner.scrollHeight - inner.clientHeight
+      if (max <= 1) return
+      const goingUp = event.deltaY < 0
+      const atEdge = goingUp ? inner.scrollTop <= 0 : inner.scrollTop + inner.clientHeight >= inner.scrollHeight - 1
+      if (!atEdge) return
+      event.preventDefault()
+      scroller.scrollTop += event.deltaY
+    }
+    scroller.addEventListener('wheel', onWheel, { capture: true, passive: false })
+    return () => scroller.removeEventListener('wheel', onWheel, { capture: true })
+  }, [ready, path])
+
+  useEffect(() => {
+    const host = hostRef.current
+    if (!host || !ready) return
+    return attachUnifiedCopy(host, () => crepeRef.current?.editor.ctx.get(editorViewCtx) ?? null, {
+      editable: () => editableRef.current,
+    })
+  }, [ready, path])
+
+  /** 跨块拖选：与 ready 绑定，避免刷新后 PM 插件未挂上时 pointermove 不同步 CM */
+  useEffect(() => {
+    if (!ready) return
+    let dragRaf = 0
+    const runDrag = () => {
+      if (dragRaf) return
+      dragRaf = window.requestAnimationFrame(() => {
+        dragRaf = 0
+        const host = hostRef.current
+        const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+        if (!host || !view?.state) return
+        refreshCrossBlockSelectionHead(view, host)
+        syncCodeBlocksInSelection(view, host)
+      })
+    }
+    const runEnd = () => {
+      if (dragRaf) {
+        window.cancelAnimationFrame(dragRaf)
+        dragRaf = 0
+      }
+      const host = hostRef.current
+      const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+      if (!host || !view?.state) return
+      finalizeProseCrossBlockSelection(view, host)
+      syncCodeBlocksInSelection(view, host)
+    }
+    const offDrag = onEditorSelectionDrag(runDrag)
+    const offEnd = onEditorSelectionEnd(runEnd)
+    return () => {
+      offDrag()
+      offEnd()
+    }
+  }, [ready, path])
+
+  useEffect(() => {
+    const host = hostRef.current
+    if (!host || !ready) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!host.contains(event.target as Node)) return
+      const t = event.target
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return
+      const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+      if (!view) return
+      const key = event.key.toLowerCase()
+      // 块内撤销 / 重做统一走正文历史：CM 的改动同样记在 ProseMirror 历史里，
+      // 块内外是一条时间线，不能再落回 CM 自己的历史
+      if (t instanceof HTMLElement && t.closest('.cm-editor') && !t.closest('input, textarea')) {
+        let run: typeof undo | null = null
+        if (key === 'z' && !event.shiftKey) run = undo
+        else if (key === 'z' && event.shiftKey) run = redo
+        else if (key === 'y' && !event.shiftKey) run = redo
+        if (!run) return
+        // 只走正文历史，且始终吞掉按键：块内 CM 不再有自己的撤销栈，
+        // 否则两套历史会互相顶，出现「上一步 / 最后一步」来回跳
+        run(view.state, view.dispatch)
+        event.preventDefault()
+        event.stopPropagation()
+        return
+      }
+      if (t instanceof HTMLElement && t.closest('input, textarea, .weft-lang-inline')) return
+      if (key === 'z' && !event.shiftKey) {
+        if (undo(view.state, (tr) => view.dispatch(tr))) {
+          event.preventDefault()
+          event.stopPropagation()
+        }
+        return
+      }
+      if (key === 'z' && event.shiftKey) {
+        if (redo(view.state, (tr) => view.dispatch(tr))) {
+          event.preventDefault()
+          event.stopPropagation()
+        }
+        return
+      }
+      if (key === 'y' && !event.shiftKey) {
+        if (redo(view.state, (tr) => view.dispatch(tr))) {
+          event.preventDefault()
+          event.stopPropagation()
+        }
+      }
+    }
+    host.addEventListener('keydown', onKeyDown, true)
+    const onFocusIn = (event: FocusEvent) => {
+      const t = event.target
+      if (!(t instanceof Element)) return
+      const block = t.closest('.milkdown-code-block')
+      const inCmText = !!t.closest(
+        '.milkdown-code-block .cm-editor, .milkdown-code-block .cm-content'
+      )
+      // 正在拖选 / 正文→块：保留 weft-range-sel，否则失焦 CM 镜像高亮会突然没掉
+      if (
+        block instanceof HTMLElement &&
+        inCmText &&
+        !isEditorPointerSelecting() &&
+        !isProseCrossBlockDrag()
+      ) {
+        block.classList.remove('weft-range-sel')
+        block.querySelector('.weft-cm-sel-layer')?.remove()
+      }
+      if (!isProseCrossBlockDrag()) return
+      if (!t.closest('.milkdown-code-block .cm-editor')) return
+      const active = event.target
+      if (active instanceof HTMLElement) active.blur()
+      const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+      view?.focus()
+    }
+    host.addEventListener('focusin', onFocusIn, true)
+    return () => {
+      host.removeEventListener('keydown', onKeyDown, true)
+      host.removeEventListener('focusin', onFocusIn, true)
+    }
+  }, [ready, path])
+
+  useEffect(() => {
+    const host = hostRef.current
+    if (!host) return
+
+    const currentView = () => crepeRef.current?.editor.ctx.get(editorViewCtx) ?? null
+
+    const selectText = (node: Node, from: number, to: number) => {
+      const editor = currentView()
+      if (!editor || to <= from) return false
+      try {
+        const start = editor.posAtDOM(node, from)
+        const end = editor.posAtDOM(node, to)
+        if (end <= start) return false
+        editor.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, start, end)))
+        editor.focus()
+        return true
+      } catch {
+        return false
+      }
+    }
+
+    // 找出鼠标下的一段路径文本，例如 Top\smsboosting\.env.production
+    const pathTokenAt = (x: number, y: number) => {
+      const doc = document as Document & {
+        caretRangeFromPoint?: (x: number, y: number) => Range | null
+      }
+      const range = doc.caretRangeFromPoint?.(x, y)
+      const node = range?.startContainer
+      if (!range || !node || node.nodeType !== Node.TEXT_NODE) return null
+      const text = node.nodeValue || ''
+      const pattern = /(?:[A-Za-z]:[\\/]|(?:[\w.@$~-]+[\\/]))[\w.@$~\\/.-]*[\w@$~-]/g
+      let match: RegExpExecArray | null
+      while ((match = pattern.exec(text))) {
+        const start = match.index
+        const end = start + match[0].length
+        if (range.startOffset >= start && range.startOffset <= end) return match[0]
+      }
+      return null
+    }
+
+    const modClick = (event: MouseEvent) => event.ctrlKey || event.metaKey
+    let lastPointer = { x: 0, y: 0 }
+
+    // 命中图片块内部任意空白（缩放热区、操作层以外的区域）都视为点在图片上
+    const imageOfBlock = (target: HTMLElement | null) => {
+      const block = target?.closest<HTMLElement>('.milkdown-image-block')
+      if (!block) return null
+      if (target?.closest('.operation, .caption-input, button, input, textarea')) return null
+      return block.querySelector<HTMLImageElement>('img[data-type="image-block"], img[data-type]')
+    }
+
+    const imageBlockSrcOf = (img: HTMLImageElement) => {
+      const view = currentView()
+      if (!view) return ''
+      let raw = ''
+      view.state.doc.descendants((node, pos) => {
+        if (raw) return false
+        if (node.type.name !== 'image-block' && node.type.name !== 'image') return true
+        const dom = view.nodeDOM(pos)
+        if (dom instanceof HTMLElement && dom.contains(img)) {
+          raw = String(node.attrs.src || '')
+          return false
+        }
+        return false
+      })
+      return raw
+    }
+
+    const syncModCursor = (mod: boolean, x: number, y: number) => {
+      host.classList.toggle('is-mod-click', mod)
+      if (!mod) {
+        host.classList.remove('is-over-link', 'is-over-path')
+        return
+      }
+      const hit = document.elementFromPoint(x, y)
+      const overLink = !!hit?.closest('a[href]')
+      const overPath =
+        !!hit?.closest('td, th, code, p, li') && !!pathTokenAt(x, y)
+      host.classList.toggle('is-over-link', overLink)
+      host.classList.toggle('is-over-path', overPath)
+    }
+
+    const onMouseMove = (event: MouseEvent) => {
+      lastPointer = { x: event.clientX, y: event.clientY }
+      syncModCursor(modClick(event), event.clientX, event.clientY)
+    }
+
+    const onModKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Control' && event.key !== 'Meta') return
+      if (event.repeat) return
+      syncModCursor(event.type === 'keydown', lastPointer.x, lastPointer.y)
+    }
+
+    const clearModCursor = () => syncModCursor(false, lastPointer.x, lastPointer.y)
+
+    const onClick = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null
+      const anchor = target?.closest('a[href]') as HTMLAnchorElement | null
+      if (anchor) {
+        const href = anchor.getAttribute('href') || ''
+        if (anchor.closest('.milkdown-link-preview, .milkdown-link-edit')) {
+          if (!modClick(event) && anchor.classList.contains('link-display')) {
+            event.preventDefault()
+            event.stopPropagation()
+            anchor
+              .closest('.link-preview')
+              ?.querySelector<HTMLElement>('.link-edit-button')
+              ?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }))
+          }
+          return
+        }
+        if (!modClick(event)) {
+          event.preventDefault()
+          return
+        }
+        event.preventDefault()
+        event.stopPropagation()
+        openMarkdownLink(href, pathRef.current)
+        return
+      }
+      const image = imageOfBlock(target)
+      if (image) {
+        if (event.altKey) return
+        if (modClick(event)) {
+          event.preventDefault()
+          revealImagePath(pathRef.current, imageBlockSrcOf(image) || image.getAttribute('src') || '')
+        }
+        return
+      }
+      if (event.altKey) return
+      const token = pathTokenAt(event.clientX, event.clientY)
+      if (!token) return
+      if (!modClick(event)) return
+      const docPath = pathRef.current
+      if (!docPath || docPath.startsWith('weft://')) return
+      const base = docPath.replace(/[\\/][^\\/]*$/, '')
+      const absolute = /^[A-Za-z]:[\\/]/.test(token) ? token : joinPath(base, token)
+      event.preventDefault()
+      void bridge.fs
+        .exists(absolute)
+        .then((found) => {
+          if (!found) {
+            useWeft.getState().showToast(`没有找到 ${token}`, 'error')
+            return
+          }
+          void bridge.fs.showInFolder(absolute)
+        })
+        .catch(() => useWeft.getState().showToast('无法定位这个路径', 'error'))
+    }
+
+    // 双击按词选中：中文用分词器，避免只能选中单个字符
+    const onDblClick = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null
+      const image = imageOfBlock(target)
+      if (image) {
+        if (event.ctrlKey || event.metaKey || event.altKey) return
+        event.preventDefault()
+        const raw = imageBlockSrcOf(image) || image.getAttribute('src') || ''
+        const info = imagePathInfo(pathRef.current, raw)
+        openImageLightbox(image.currentSrc || image.src, {
+          path: info.text,
+          revealable: info.local,
+          onReveal: () => revealImagePath(pathRef.current, raw),
+        })
+        return
+      }
+      if (!target || target.closest('a, button, input, textarea, .milkdown-code-block, img')) return
+      const selection = window.getSelection()
+      const node = selection?.anchorNode
+      if (!selection || !node || node.nodeType !== Node.TEXT_NODE) return
+      const text = node.nodeValue || ''
+      const offset = Math.min(selection.anchorOffset, text.length)
+      const Segmenter = (Intl as unknown as {
+        Segmenter?: new (locale: string, options: { granularity: 'word' }) => {
+          segment: (input: string) => Iterable<{ segment: string; index: number }>
+        }
+      }).Segmenter
+      if (!Segmenter) return
+      let start = 0
+      let end = 0
+      for (const part of new Segmenter('zh', { granularity: 'word' }).segment(text)) {
+        if (offset >= part.index && offset < part.index + part.segment.length) {
+          start = part.index
+          end = part.index + part.segment.length
+          break
+        }
+      }
+      if (end <= start) return
+      if (selectText(node, start, end)) event.preventDefault()
+    }
+
+    const dismissOpenLanguagePickers = () => {
+      document
+        .querySelectorAll<HTMLButtonElement>('.milkdown .language-button[data-expanded="true"]')
+        .forEach((button) => {
+          button.dataset.weftPickerSuppressOpen = '1'
+          button.click()
+          window.requestAnimationFrame(() => delete button.dataset.weftPickerSuppressOpen)
+        })
+    }
+
+    const codeBlockInsertPosBefore = (view: ProseEditorView, blockEl: HTMLElement) => {
+      try {
+        const raw = view.posAtDOM(blockEl, 0)
+        const $r = view.state.doc.resolve(raw)
+        for (let depth = $r.depth; depth >= 0; depth -= 1) {
+          if ($r.node(depth).type.name === 'code_block') return $r.before(depth)
+        }
+        if ($r.parent.type.name === 'doc' && $r.nodeAfter?.type.name === 'code_block') return raw
+        return raw
+      } catch {
+        return null
+      }
+    }
+
+    const stripEmptyCodeSiblingsTr = (tr: ProseEditorState['tr'], paraPos: number) => {
+      const code = tr.doc.type.schema.nodes.code_block
+      if (!code) return tr
+      const $p = tr.doc.resolve(paraPos)
+      if ($p.parent.type.name !== 'doc') return tr
+      const idx = $p.index()
+      const offsets: number[] = []
+      for (const i of [idx - 1, idx + 1]) {
+        if (i < 0 || i >= tr.doc.childCount) continue
+        const node = tr.doc.child(i)
+        if (node.type === code && node.textContent.length === 0) {
+          let off = 0
+          for (let j = 0; j < i; j += 1) off += tr.doc.child(j).nodeSize
+          offsets.push(off)
+        }
+      }
+      offsets.sort((a, b) => b - a)
+      offsets.forEach((off) => {
+        const node = tr.doc.nodeAt(off)
+        if (node?.type === code && node.textContent.length === 0) {
+          tr = tr.delete(off, off + node.nodeSize)
+        }
+      })
+      return tr
+    }
+
+    const isStitchParagraph = (el: HTMLElement) =>
+      el.tagName === 'P' || el.classList.contains('crepe-placeholder')
+
+    const focusParagraphElement = (view: ProseEditorView, el: HTMLElement) => {
+      try {
+        const raw = view.posAtDOM(el, 0)
+        const $r = view.state.doc.resolve(raw)
+        const pos =
+          $r.parent.type.name === 'paragraph'
+            ? Math.min(raw + 1, raw + $r.parent.nodeSize - 1)
+            : raw + 1
+        view.dispatch(
+          view.state.tr.setSelection(TextSelection.near(view.state.doc.resolve(pos), 1))
+        )
+        view.focus()
+        return true
+      } catch {
+        return false
+      }
+    }
+
+    /** 两代码块/大块之间的空隙：用几何命中，插入空段或把光标落到正确位置（避免误聚焦到文首） */
+    const focusGapBetweenBlocks = (event: MouseEvent) => {
+      if (event.button !== 0 || !editableRef.current) return false
+      const target = event.target as HTMLElement | null
+      if (
+        !target ||
+        target.closest('.cm-editor, .tools, button, .milkdown-block-handle, .weft-mermaid__bar')
+      ) {
+        return false
+      }
+      const pm = host.querySelector('.ProseMirror')
+      const view = currentView()
+      if (!view || !pm) return false
+
+      const x = event.clientX
+      const y = event.clientY
+      const children = Array.from(pm.children).filter(
+        (el): el is HTMLElement => el instanceof HTMLElement
+      )
+
+      for (let i = 0; i < children.length - 1; i += 1) {
+        const a = children[i].getBoundingClientRect()
+        const b = children[i + 1].getBoundingClientRect()
+        const gapTop = a.bottom
+        const gapBottom = b.top
+        if (gapBottom - gapTop < 4) continue
+        if (y < gapTop || y > gapBottom) continue
+        const left = Math.min(a.left, b.left) - 12
+        const right = Math.max(a.right, b.right) + 12
+        if (x < left || x > right) continue
+        try {
+          const first = children[i]
+          const second = children[i + 1]
+          let insertAt =
+            (second.classList.contains('milkdown-code-block')
+              ? codeBlockInsertPosBefore(view, second)
+              : null) ?? view.posAtDOM(second, 0)
+          if (
+            first.classList.contains('milkdown-code-block') &&
+            isStitchParagraph(second) &&
+            children[i + 2]?.classList.contains('milkdown-code-block')
+          ) {
+            if (focusParagraphElement(view, second)) {
+              event.preventDefault()
+              event.stopPropagation()
+              return true
+            }
+          }
+          if (
+            first.classList.contains('milkdown-code-block') &&
+            second.classList.contains('milkdown-code-block')
+          ) {
+            dismissOpenLanguagePickers()
+            const $at = view.state.doc.resolve(insertAt)
+            if (!$at.nodeBefore || $at.nodeBefore.type.name === 'code_block') {
+              const para = view.state.schema.nodes.paragraph
+              if (para) {
+                let tr = view.state.tr.insert(insertAt, para.create())
+                const caret = insertAt + 1
+                tr = stripEmptyCodeSiblingsTr(tr, caret)
+                view.dispatch(
+                  tr.setSelection(TextSelection.near(tr.doc.resolve(caret), 1))
+                )
+                view.focus()
+                event.preventDefault()
+                event.stopPropagation()
+                return true
+              }
+            }
+          }
+          const hit = view.posAtCoords({ left: x, top: y })
+          const pos = hit?.pos ?? insertAt
+          view.dispatch(
+            view.state.tr.setSelection(TextSelection.near(view.state.doc.resolve(pos), 1))
+          )
+          view.focus()
+          event.preventDefault()
+          return true
+        } catch {
+          /* 忽略 */
+        }
+      }
+
+      if (target === pm) {
+        const hit = view.posAtCoords({ left: x, top: y })
+        if (hit) {
+          view.dispatch(
+            view.state.tr.setSelection(TextSelection.near(view.state.doc.resolve(hit.pos), 1))
+          )
+          view.focus()
+          event.preventDefault()
+          return true
+        }
+      }
+      return false
+    }
+
+    const onBlockGapPointerDown = (event: MouseEvent) => {
+      focusGapBetweenBlocks(event)
+    }
+
+    // 三击选中当前段落（表格里就是单元格中的那段文字）
+    const onMouseDown = (event: MouseEvent) => {
+      if (event.detail !== 3) return
+      const target = event.target as HTMLElement | null
+      if (!target || target.closest('a, button, input, textarea, .milkdown-code-block')) return
+      const block = target.closest('p, h1, h2, h3, h4, h5, h6, li, blockquote, td, th, pre')
+      if (!block) return
+      window.setTimeout(() => {
+        const editor = currentView()
+        if (!editor) return
+        try {
+          const from = editor.posAtDOM(block, 0)
+          const to = editor.posAtDOM(block, block.childNodes.length)
+          if (to <= from) return
+          editor.dispatch(
+            editor.state.tr.setSelection(TextSelection.create(editor.state.doc, from, to))
+          )
+          editor.focus()
+        } catch {
+          /* 忽略 */
+        }
+      }, 0)
+    }
+
+    // 表格里 Tab / Shift+Tab 跳到下一个单元格（Typora 习惯）
+    const onTableTab = (event: KeyboardEvent) => {
+      if (event.key !== 'Tab') return
+      const editor = currentView()
+      if (!editor || !isInTable(editor.state)) return
+      event.preventDefault()
+      event.stopPropagation()
+      goToNextCell(event.shiftKey ? -1 : 1)(editor.state, editor.dispatch, editor)
+      editor.focus()
+    }
+
+    // 点到编辑器外面时收起表格工具条
+    const tableFromTarget = (target: HTMLElement | null) => {
+      if (!target) return null
+      const block = target.closest('.milkdown-table-block')
+      return (
+        (target.closest('table') as HTMLTableElement | null) ??
+        (block?.querySelector('table') as HTMLTableElement | null)
+      )
+    }
+
+    const showTableFromHit = (target: HTMLElement | null) => {
+      const hit = tableFromTarget(target)
+      if (!hit || !host.contains(hit)) return false
+      const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+      const samePinned = pinTableRef.current === hit
+      pinTableRef.current = hit
+      tableRef.current = hit
+      setInTable(true)
+      if (view && !isInTable(view.state)) {
+        const cell =
+          (target?.closest('td, th') as HTMLTableCellElement | null) ?? hit.rows[0]?.cells[0]
+        if (cell) {
+          try {
+            const pos = view.posAtDOM(cell, 0)
+            view.dispatch(
+              view.state.tr.setSelection(TextSelection.near(view.state.doc.resolve(pos)))
+            )
+          } catch {
+            /* 选区还没落到格子里时忽略 */
+          }
+        }
+      } else if (samePinned) {
+        return true
+      }
+      scheduleSyncTableBar()
+      return true
+    }
+
+    const onClearCodeSel = (event: MouseEvent) => {
+      if (event.shiftKey || isEditorPointerSelecting()) return
+      const target = event.target as HTMLElement | null
+      if (target?.closest('.cm-editor')) return
+      clearInactiveCodeBlockSelections(host)
+    }
+
+    // 代码块四周的留白（块内边距、工具行下方的空隙）不在 .cm-content 里，
+    // 点上去焦点会落到正文，块内光标就消失；这里把光标交给块内 CM
+    const onCodeBlockPadDown = (event: MouseEvent) => {
+      if (event.button !== 0 || !editableRef.current) return
+      const target = event.target as HTMLElement | null
+      const block = target?.closest('.milkdown-code-block') as HTMLElement | null
+      if (!block || !target || !host.contains(block)) return
+      if (target.closest('.cm-editor')) return
+      if (
+        target.closest(
+          '.tools, .weft-mermaid__bar, button, input, textarea, .list-wrapper, .language-picker, .preview-toggle-button, .milkdown-block-handle'
+        )
+      )
+        return
+      const cmRoot = block.querySelector('.cm-editor') as HTMLElement | null
+      const cm = cmRoot ? EditorView.findFromDOM(cmRoot) : null
+      if (!cm) return
+      const pos = cm.posAtCoords({ x: event.clientX, y: event.clientY })
+      event.preventDefault()
+      event.stopPropagation()
+      if (pos != null) cm.dispatch({ selection: { anchor: pos } })
+      else {
+        const content = cm.contentDOM.getBoundingClientRect()
+        cm.dispatch({ selection: { anchor: event.clientY > content.bottom ? cm.state.doc.length : 0 } })
+      }
+      cm.focus()
+    }
+
+    const onCodeBlockDblClick = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null
+      const block = target?.closest('.milkdown-code-block') as HTMLElement | null
+      if (!block || !host.contains(block)) return
+      if (target?.closest('.tools, .weft-mermaid__bar, button, .list-wrapper')) return
+      if (target?.closest('.cm-editor .cm-content')) return
+      if (isWeftVisualCodeBlock(block)) {
+        toggleVisualBlockSourceEdit(block)
+        event.preventDefault()
+        return
+      }
+      const toggle = block.querySelector('.preview-toggle-button') as HTMLButtonElement | null
+      if (!toggle) return
+      toggle.click()
+      event.preventDefault()
+    }
+
+    const onDocDown = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null
+      if (!target) return
+      // 右键菜单在 host 外，但它的复制 / 剪切要作用在块内现有选区上，不能当“点走了”清掉
+      if (!event.shiftKey && !target.closest('.emd')) {
+        if (!target.closest('.cm-editor') && host.contains(target)) {
+          clearInactiveCodeBlockSelections(host)
+        } else if (!host.contains(target)) {
+          clearInactiveCodeBlockSelections(host)
+        }
+      }
+      if (!target.closest('.weft-table-bar')) {
+        setTableMenu(false)
+        setGridMenu(false)
+      }
+      if (event.button === 2) return
+      if (!target.closest('.emd')) {
+        setEditorMenu(null)
+        menuCmRef.current = null
+      }
+      if (target.closest('.weft-table-bar, .weft-grip')) return
+      if (host.contains(target)) {
+        if (showTableFromHit(target)) return
+        pinTableRef.current = null
+        tableRef.current = null
+        setInTable(false)
+        setTableBar(null)
+        return
+      }
+      pinTableRef.current = null
+      tableRef.current = null
+      setInTable(false)
+      setTableBar(null)
+    }
+
+    const onContextMenu = (event: MouseEvent) => {
+      if (!editableRef.current) return
+      const node = event.target
+      const target = node instanceof Element ? node : node instanceof Node ? node.parentElement : null
+      if (!target?.closest('.ProseMirror')) return
+      event.preventDefault()
+      event.stopPropagation()
+      // 代码块里的右键：只针对块内 CodeMirror，插入 / 段落结构在这里没有意义
+      const cmRoot = target.closest('.milkdown-code-block .cm-editor') as HTMLElement | null
+      if (cmRoot && host.contains(cmRoot)) {
+        const cm = EditorView.findFromDOM(cmRoot)
+        if (cm) {
+          const pos = cm.posAtCoords({ x: event.clientX, y: event.clientY })
+          const { from, to } = cm.state.selection.main
+          if (pos != null && (pos < from || pos > to)) {
+            cm.dispatch({ selection: { anchor: pos } })
+          }
+          menuCmRef.current = cm
+          bridge.editor.claimContextMenu?.()
+          setEditorMenu({ x: event.clientX, y: event.clientY, active: [], mode: 'code' })
+          return
+        }
+      }
+      menuCmRef.current = null
+      // 右键点在哪里，光标先落到哪里，后面的加粗 / 插入才有正确的作用点
+      const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+      if (view) {
+        const hit = view.posAtCoords({ left: event.clientX, top: event.clientY })
+        const { from, to } = view.state.selection
+        if (hit && (hit.pos < from || hit.pos > to)) {
+          try {
+            view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, hit.pos)))
+          } catch {
+            /* 点在非文本节点上时保持原选区 */
+          }
+        }
+      }
+      bridge.editor.claimContextMenu?.()
+      setEditorMenu({
+        x: event.clientX,
+        y: event.clientY,
+        active: view ? activeEditorActions(view.state) : [],
+      })
+    }
+
+    const onRightDown = (event: PointerEvent) => {
+      if (!editableRef.current) return
+      if (event.button !== 2) return
+      const node = event.target
+      const target = node instanceof Element ? node : node instanceof Node ? node.parentElement : null
+      if (!target?.closest('.ProseMirror')) return
+      bridge.editor.claimContextMenu?.()
+    }
+
+    document.addEventListener('mousedown', onDocDown)
+    host.addEventListener('contextmenu', onContextMenu, true)
+    const labelHandle = (event: Event) => {
+      const target = event.target as HTMLElement | null
+      const rowGrip = target?.closest?.('[data-role="row-drag-handle"]') as HTMLElement | null
+      const colGrip = target?.closest?.('[data-role="col-drag-handle"]') as HTMLElement | null
+      if (rowGrip && !rowGrip.title) rowGrip.title = '拖动这一行上下移动'
+      if (colGrip && !colGrip.title) colGrip.title = '拖动这一列左右移动'
+      const item = target?.closest?.(
+        '.milkdown-block-handle .operation-item'
+      ) as HTMLElement | null
+      if (!item || item.dataset.hint) return
+      const items = Array.from(item.parentElement?.querySelectorAll(':scope > .operation-item') ?? [])
+      const isGrip = item === items[items.length - 1]
+      item.title = isGrip ? '拖动移动，点击打开块菜单' : '插入一块'
+      item.dataset.hint = '1'
+    }
+
+    /**
+     * Milkdown 的表格节点视图会把「进入表格的第一下点击」变成整格 NodeSelection（第二次才给光标），
+     * 表现为点一下整格文字被选中。这里在捕获阶段先把光标落到点击位置：
+     * 它检测到选区已经是同一格里的 TextSelection 就会放行，双击选词 / 拖选仍走 PM 默认逻辑。
+     */
+    const cellAt = (state: ProseEditorState, pos: number) => {
+      const $pos = state.doc.resolve(pos)
+      for (let depth = $pos.depth; depth > 0; depth -= 1) {
+        const node = $pos.node(depth)
+        if (node.type.name === 'table_cell' || node.type.name === 'table_header') {
+          return { node, from: $pos.before(depth) + 1, to: $pos.after(depth) - 1 }
+        }
+      }
+      return null
+    }
+    const onTableCellDown = (event: PointerEvent) => {
+      if (!editableRef.current || event.button !== 0) return
+      const target = event.target as HTMLElement | null
+      if (!target?.closest('td, th')) return
+      const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+      if (!view) return
+      const coords = view.posAtCoords({ left: event.clientX, top: event.clientY })
+      if (!coords) return
+      const { state } = view
+      const cell = cellAt(state, coords.pos)
+      if (!cell) return
+      const sel = state.selection
+      if (sel instanceof TextSelection && cellAt(state, sel.from)?.node === cell.node) return
+      view.dispatch(state.tr.setSelection(TextSelection.near(state.doc.resolve(coords.pos))))
+    }
+    host.addEventListener('pointerdown', onTableCellDown, true)
+
+    /** 三击：表格里选中整格内容，正文里选中整段（浏览器默认在 contenteditable 里不可靠） */
+    const onTripleClick = (event: MouseEvent) => {
+      if (!editableRef.current || event.detail < 3) return
+      const target = event.target as HTMLElement | null
+      if (!target || !host.contains(target) || target.closest('.milkdown-code-block')) return
+      const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+      if (!view) return
+      const coords = view.posAtCoords({ left: event.clientX, top: event.clientY })
+      if (!coords) return
+      const { state } = view
+      const cell = cellAt(state, coords.pos)
+      let range: { from: number; to: number } | null = cell ? { from: cell.from, to: cell.to } : null
+      if (!range) {
+        const $pos = state.doc.resolve(coords.pos)
+        for (let depth = $pos.depth; depth > 0; depth -= 1) {
+          if (!$pos.node(depth).isTextblock) continue
+          range = { from: $pos.before(depth) + 1, to: $pos.after(depth) - 1 }
+          break
+        }
+      }
+      if (!range || range.to <= range.from) return
+      event.preventDefault()
+      view.dispatch(state.tr.setSelection(TextSelection.create(state.doc, range.from, range.to)))
+    }
+    host.addEventListener('click', onTripleClick, true)
+
+    host.addEventListener('pointerdown', onRightDown)
+    host.addEventListener('pointerover', labelHandle)
+
+    host.addEventListener('mousemove', onMouseMove)
+
+    // 块手柄吸附：指针移向左侧手柄时会离开 ProseMirror，Crepe 立刻 hide，导致点不到。
+    // 这里按“行”保持：指针在同一块的行带内、或正朝手柄靠近时，把 data-show 强行维持为 true。
+    const surface = host.closest('.editor-scroll') as HTMLElement | null
+    let stickyBlock: HTMLElement | null = null
+    let pointerX = 0
+    let pointerY = 0
+    let nudgeAt = 0
+
+    const blockAtY = (y: number): HTMLElement | null => {
+      const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+      if (!view) return null
+      for (const child of Array.from(view.dom.children)) {
+        const r = (child as HTMLElement).getBoundingClientRect()
+        if (r.height > 0 && y >= r.top && y < r.bottom) return child as HTMLElement
+      }
+      return null
+    }
+
+    /**
+     * 列表里指针所在的那一行。整个列表在 view.dom 里只是一个子节点，按 Y 反查会得到
+     * 整个 <ul>/<ol>，于是「手柄是否还挂在当前块」永远为真：指针走到列表尾部或条目之间，
+     * 早该收起的六点会被强行点亮，停在列表顶部。改成返回指针所在的那一行（见 listItemAtY）。
+     */
+    const listItemAtY = (y: number): HTMLElement | null => {
+      const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+      if (!view) return null
+      return listItemAtPointerY(view.dom as HTMLElement, y)
+    }
+
+    /**
+     * 按 Y 反查手柄锚定的块。表格六点抬到表格上沿之上 TABLE_CORNER_LIFT，
+     * 指针压在六点上时 Y 落在表格上方的缝隙里，blockAtY 会命中上一块或 null，
+     * 于是 Crepe 把六点挪到上一块再弹回，看着就是“消失一下又在上面冒出来”。
+     * 这里先把这条上沿带归给下面的表格块，没有表格再退回普通按 Y 命中。
+     * 传入 x 时只在表格左缘附近（六点所在的一侧）才认表格，避免表格上方的段落末行被误判。
+     */
+    const blockAtHandleY = (y: number, x = Number.NaN): HTMLElement | null => {
+      const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+      if (view) {
+        let best: HTMLElement | null = null
+        let bestTop = Number.POSITIVE_INFINITY
+        for (const child of Array.from(view.dom.children)) {
+          const el = child as HTMLElement
+          if (!el.classList.contains('milkdown-table-block')) continue
+          const r = el.getBoundingClientRect()
+          if (r.height <= 0) continue
+          if (Number.isFinite(x) && x > r.left + 12) continue
+          if (y >= r.top - TABLE_CORNER_LIFT && y < r.top && r.top < bestTop) {
+            best = el
+            bestTop = r.top
+          }
+        }
+        if (best) return best
+        const item = listItemAtY(y)
+        if (item) return item
+      }
+      return blockAtY(y)
+    }
+
+    const handleRects = () =>
+      Array.from(host.querySelectorAll<HTMLElement>('.milkdown-block-handle'))
+        .map((el) => el.getBoundingClientRect())
+        .filter((r) => r.width > 0)
+
+    /**
+     * 手柄当前锚在哪个块上。整表六点抬在表格上沿之上，只看中线会落在上一段，
+     * 所以用 blockAtHandleY：上沿带优先归给下面的表格，再退回普通按 Y 命中。
+     */
+    const handleAnchors = (hr: DOMRect) => {
+      const anchors = [blockAtHandleY(hr.top + hr.height / 2, hr.left)]
+      const below = blockAtHandleY(hr.bottom + 4, hr.left)
+      if (below && below !== anchors[0]) anchors.push(below)
+      return anchors
+    }
+
+    const keepHandleAlive = () => {
+      if (!stickyBlock) return false
+      if (surface) {
+        const sr = surface.getBoundingClientRect()
+        if (pointerX < sr.left || pointerX > sr.right || pointerY < sr.top || pointerY > sr.bottom) return false
+      }
+      const r = stickyBlock.getBoundingClientRect()
+      if (pointerY >= r.top - 4 && pointerY <= r.bottom + 4) return true
+      // 从正文走向手柄的通道：手柄竖直范围内也保持显示
+      return handleRects().some(
+        (hr) => pointerY >= hr.top - 6 && pointerY <= hr.bottom + 6 && pointerX <= hr.right + 12
+      )
+    }
+
+    const forceShowHandle = () => {
+      pruneOrphanBlockHandles(host)
+      if (!keepHandleAlive()) return
+      // 只恢复真正带按钮的抓手；Crepe 被销毁后残留的空壳不再显示
+      host
+        .querySelectorAll<HTMLElement>('.milkdown-block-handle[data-show="false"]')
+        .forEach((el) => {
+          if (!el.querySelector('.operation-item')) return
+          const hr = el.getBoundingClientRect()
+          // 手柄还锚在别的块上时不要强行点亮，等 Crepe 移到当前块
+          if (hr.height > 0 && !handleAnchors(hr).includes(stickyBlock)) return
+          el.dataset.show = 'true'
+        })
+    }
+
+    const handleObserver = new MutationObserver(forceShowHandle)
+    handleObserver.observe(host, { attributes: true, attributeFilter: ['data-show'], subtree: true })
+
+    const hideShownHandles = () => {
+      host.querySelectorAll<HTMLElement>('.milkdown-block-handle[data-show="true"]').forEach((el) => {
+        el.dataset.show = 'false'
+      })
+    }
+
+    // 吸附逻辑会让 Crepe 的自动 hide 失效，指针走远后手动收：停留 200ms 仍指向别的块才收，
+    // 避免在行与行之间移动时被误判成“走远”而闪烁
+    let staleTimer = 0
+    const scheduleStaleCheck = () => {
+      window.clearTimeout(staleTimer)
+      staleTimer = window.setTimeout(() => {
+        const current = blockAtHandleY(pointerY, pointerX)
+        // 指针压在块间空白、又正好在手柄附近（整表六点就抬在表格上沿之上）时，
+        // 不能判成“走远”，否则表格手柄永远点不到
+        const nearShown = Array.from(
+          host.querySelectorAll<HTMLElement>('.milkdown-block-handle[data-show="true"]')
+        ).some((el) => {
+          const hr = el.getBoundingClientRect()
+          return hr.height > 0 && pointerY >= hr.top - 8 && pointerY <= hr.bottom + 8 && pointerX <= hr.right + 16
+        })
+        if (!current) {
+          if (nearShown) return
+          stickyBlock = null
+          hideShownHandles()
+          return
+        }
+        stickyBlock = current
+        host.querySelectorAll<HTMLElement>('.milkdown-block-handle[data-show="true"]').forEach((el) => {
+          const hr = el.getBoundingClientRect()
+          if (!hr.height) return
+          const nearHandle =
+            pointerY >= hr.top - 8 && pointerY <= hr.bottom + 8 && pointerX <= hr.right + 16
+          if (!handleAnchors(hr).includes(current) && !nearHandle) el.dataset.show = 'false'
+        })
+      }, 200)
+    }
+
+    const onGlobalMove = (event: MouseEvent) => {
+      pointerX = event.clientX
+      pointerY = event.clientY
+      if (!surface) return
+      const sr = surface.getBoundingClientRect()
+      if (event.clientX < sr.left || event.clientX > sr.right || event.clientY < sr.top || event.clientY > sr.bottom) {
+        stickyBlock = null
+        window.clearTimeout(staleTimer)
+        hideShownHandles()
+        return
+      }
+      scheduleStaleCheck()
+    }
+    window.addEventListener('mousemove', onGlobalMove, { passive: true })
+
+    const onSurfaceMove = (event: MouseEvent) => {
+      const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+      if (!view) return
+      const vr = view.dom.getBoundingClientRect()
+      if (event.clientY < vr.top || event.clientY > vr.bottom) return
+      const block = blockAtHandleY(event.clientY, event.clientX)
+      if (block) stickyBlock = block
+      if (event.clientX >= vr.left) {
+        // 正文区域交给 Crepe 自己触发；只有指针压在手柄上时才补发
+        const over = handleRects().some(
+          (r) =>
+            event.clientX >= r.left - 2 &&
+            event.clientX <= r.right + 2 &&
+            event.clientY >= r.top - 2 &&
+            event.clientY <= r.bottom + 2
+        )
+        if (!over) return
+      } else if (surface) {
+        const sr = surface.getBoundingClientRect()
+        if (event.clientX < sr.left) return
+      }
+      const now = Date.now()
+      if (now - nudgeAt < 90) return
+      nudgeAt = now
+      // 指针压在表格六点上时原始 Y 落在表格上方的缝隙里，补发出去会被 Crepe
+      // 判成上一块，六点就被挪上去再弹回。补发坐标改落到目标块内部。
+      let nudgeY = event.clientY
+      const target = block
+      if (target && target.classList.contains('milkdown-table-block')) {
+        const tr = target.getBoundingClientRect()
+        if (event.clientY < tr.top) nudgeY = tr.top + 8
+        else if (event.clientY > tr.bottom) nudgeY = tr.bottom - 8
+      }
+      nudgeBlockHandle(view, event.clientX, nudgeY)
+    }
+    surface?.addEventListener('mousemove', onSurfaceMove)
+
+    // 拖拽：六点抓手改为 Pointer Events 自绘拖影与落点线，绕开 Crepe / ProseMirror
+    // 的 HTML5 拖放（其内部缓存的 NodeSelection 会在源块之外搬错块）。
+    let draggingSource: HTMLElement | null = null
+    let dragSource: { pos: number; size: number } | null = null
+    let handleDragStarted = false
+    let ghostEl: HTMLElement | null = null
+    /**
+     * 拖影缩放按块尺寸自适应（不做固定比例）：放得下就 1:1，放不下才等比缩小。
+     * 下限 0.5 防止超长块缩成一条线；超过可视高度的那部分仍然裁掉。
+     */
+    const ghostFit = (width: number, height: number) => {
+      const maxW = Math.max(320, window.innerWidth - 96)
+      const maxH = Math.max(200, Math.round(window.innerHeight * 0.55))
+      const fit = Math.min(1, maxW / Math.max(width, 1), maxH / Math.max(height, 1))
+      return { scale: Math.max(0.5, fit), maxH }
+    }
+    let dropLineEl: HTMLElement | null = null
+    let pointerDrag: {
+      sourcePos: number
+      sourceSize: number
+      sourceType: string
+      grabX: number
+      grabY: number
+      /** 拖影缩放（按块尺寸自适应，见 ghostFit） */
+      scale: number
+      insertAt: number | null
+      folded: boolean
+    } | null = null
+    let gripPress: {
+      x: number
+      y: number
+      handle: HTMLElement
+      block: HTMLElement | null
+      pos: number | null
+    } | null = null
+
+    // 源块淡化交给 ProseMirror 装饰：直接往块 DOM 上写 class 会被 DOMObserver 判成外部改动，
+    // 每帧重渲染一次该块（代码块里的 CodeMirror 也会被重建）
+    const dragHighlightKey = new PluginKey<{ from: number; to: number } | null>('weft-block-drag-highlight')
+    const dragHighlightPlugin = new Plugin<{ from: number; to: number } | null>({
+      key: dragHighlightKey,
+      state: {
+        init: () => null,
+        apply(tr, value) {
+          const meta = tr.getMeta(dragHighlightKey)
+          return meta === undefined ? value : (meta as { from: number; to: number } | null)
+        },
+      },
+      props: {
+        decorations(state) {
+          const range = dragHighlightKey.getState(state)
+          if (!range) return null
+          return DecorationSet.create(state.doc, [
+            Decoration.node(range.from, range.to, { class: 'weft-block-dragging' }),
+          ])
+        },
+      },
+    })
+    const ensureDragHighlightPlugin = (view: ProseEditorView) => {
+      if (view.state.plugins.includes(dragHighlightPlugin)) return
+      view.updateState(view.state.reconfigure({ plugins: [...view.state.plugins, dragHighlightPlugin] }))
+    }
+
+    const cleanupPointerDrag = () => {
+      const view = currentView()
+      if (view && !view.isDestroyed && dragHighlightKey.getState(view.state)) {
+        view.dispatch(view.state.tr.setMeta(dragHighlightKey, null))
+      }
+      ghostEl?.remove()
+      ghostEl = null
+      dropLineEl?.remove()
+      dropLineEl = null
+      draggingSource = null
+      dragSource = null
+      pointerDrag = null
+      document.body.classList.remove('weft-block-dragging-active')
+    }
+
+    /** 拖完表格后收起表格工具与吸附状态 */
+    const clearTableActivation = () => {
+      pinTableRef.current = null
+      tableRef.current = null
+      setInTable(false)
+      setTableBar(null)
+    }
+
+    /** 指针落点：顶层块中点以上插到块前，越过分界插到块后，拖过末块贴到文档尾 */
+    const updatePointerDropTarget = (view: ProseEditorView, clientY: number) => {
+      const drag = pointerDrag
+      if (!dropLineEl || !drag) return
+      const doc = view.state.doc
+      const domChildren = Array.from(view.dom.children) as HTMLElement[]
+      let pos = 0
+      let insertAt = doc.content.size
+      let lineTop = 0
+      let found = false
+      for (let i = 0; i < doc.childCount; i += 1) {
+        const el = (view.nodeDOM(pos) as HTMLElement | null) ?? domChildren[i]
+        const rect = el?.getBoundingClientRect()
+        if (rect && rect.height > 0) {
+          if (clientY < rect.top + rect.height / 2) {
+            insertAt = pos
+            lineTop = rect.top - 2
+            found = true
+            break
+          }
+          lineTop = rect.bottom + 2
+        }
+        pos += doc.child(i).nodeSize
+      }
+      if (!found) insertAt = doc.content.size
+      drag.insertAt = insertAt
+      const vr = view.dom.getBoundingClientRect()
+      dropLineEl.style.left = `${Math.round(vr.left)}px`
+      dropLineEl.style.width = `${Math.round(vr.width)}px`
+      dropLineEl.style.top = `${Math.round(lineTop)}px`
+    }
+
+    const beginPointerDrag = (press: NonNullable<typeof gripPress>, event: PointerEvent) => {
+      const view = currentView()
+      if (!view) return false
+      // 源块只认手柄锚定的块（按下时它就在指针旁边）；位置只认 DOM 身份比对，
+      // 不退回坐标反查——那条兜底路径可能落回文档开头，把首个标题当成源块
+      const block = press.block ?? blockNearHandle(press.handle)
+      if (!block || block.closest('table')) return false
+      const pos = blockPosByIdentity(view, block)
+      if (pos == null) return false
+      const node = view.state.doc.nodeAt(pos)
+      if (!node) return false
+      const foldedRange = node.type.name === 'heading' ? collapsedHeadingRange(view.state, pos) : null
+      const sourceSize = foldedRange ? foldedRange.to - pos : node.nodeSize
+      const sourceEl = view.nodeDOM(pos) as HTMLElement | null
+      if (!sourceEl) return false
+      const r = sourceEl.getBoundingClientRect()
+      const grabX = Math.min(Math.max(event.clientX - r.left, 12), Math.max(r.width - 12, 12))
+      const grabY = Math.min(Math.max(event.clientY - r.top, 10), Math.max(r.height - 10, 10))
+      const ghost = document.createElement('div')
+      ghost.className = 'weft-block-drag-ghost milkdown'
+      const inner = document.createElement('div')
+      inner.className = 'ProseMirror'
+      const clone = sourceEl.cloneNode(true) as HTMLElement
+      clone.removeAttribute('id')
+      clone.querySelectorAll('[id]').forEach((el) => el.removeAttribute('id'))
+      // 拖影挂在 body 下，拿不到 .editor-page 作用域里的排版样式，手动补上关键几项，
+      // 否则会出现“只有落点线、看不到拖影”的情况
+      const computed = window.getComputedStyle(sourceEl)
+      clone.style.margin = '0'
+      clone.style.color = computed.color
+      clone.style.fontSize = computed.fontSize
+      clone.style.fontWeight = computed.fontWeight
+      clone.style.lineHeight = computed.lineHeight
+      clone.style.fontFamily = computed.fontFamily
+      ghost.style.background = 'var(--surface, rgba(28, 28, 28, 0.94))'
+      ghost.style.color = computed.color
+      inner.appendChild(clone)
+      if (foldedRange) {
+        const badge = document.createElement('span')
+        badge.className = 'weft-ghost-fold'
+        badge.textContent = '已收起'
+        ghost.appendChild(badge)
+      }
+      ghost.appendChild(inner)
+      const fit = ghostFit(r.width, r.height)
+      ghost.style.width = `${Math.round(r.width)}px`
+      ghost.style.maxHeight = `${Math.round(fit.maxH / fit.scale)}px`
+      ghost.style.transformOrigin = '0 0'
+      ghost.style.transform = `scale(${fit.scale})`
+      ghost.style.left = `${Math.round(event.clientX - grabX * fit.scale)}px`
+      ghost.style.top = `${Math.round(event.clientY - grabY * fit.scale)}px`
+      document.body.appendChild(ghost)
+      ghostEl = ghost
+      dropLineEl = document.createElement('div')
+      dropLineEl.className = 'weft-block-drop-line'
+      dropLineEl.style.display = 'none'
+      document.body.appendChild(dropLineEl)
+      draggingSource = sourceEl
+      dragSource = { pos, size: sourceSize }
+      ensureDragHighlightPlugin(view)
+      view.dispatch(view.state.tr.setMeta(dragHighlightKey, { from: pos, to: pos + sourceSize }))
+      pointerDrag = {
+        sourcePos: pos,
+        sourceSize,
+        sourceType: node.type.name,
+        grabX,
+        grabY,
+        scale: fit.scale,
+        insertAt: null,
+        folded: Boolean(foldedRange)
+      }
+      document.body.classList.add('weft-block-dragging-active')
+      handleDragStarted = true
+      updatePointerDropTarget(view, event.clientY)
+      if (dropLineEl) dropLineEl.style.display = ''
+      return true
+    }
+
+    const cancelPointerDrag = () => {
+      const drag = pointerDrag
+      if (!drag) return
+      cleanupPointerDrag()
+      gripPress = null
+      handleDragStarted = false
+      if (drag.sourceType === 'table') clearTableActivation()
+    }
+
+    // 原生拖拽全部掐掉：Crepe 的 dragstart / ProseMirror 的拖放都不该再收到手柄的拖拽
+    const blockNativeHandleDrag = (event: DragEvent) => {
+      const target = event.target
+      if (!(target instanceof Element) || !target.closest('.milkdown-block-handle')) return
+      event.preventDefault()
+      event.stopPropagation()
+    }
+    // 手柄自带 draggable，浏览器即使取消了拖拽仍可能补发 dragend，旧处理器会误清拖拽状态
+    const blockNativeHandleDragEnd = (event: DragEvent) => {
+      if (!pointerDrag) return
+      event.preventDefault()
+      event.stopPropagation()
+    }
+    window.addEventListener('dragstart', blockNativeHandleDrag, true)
+    window.addEventListener('dragend', blockNativeHandleDragEnd, true)
+
+    const onGripMove = (event: PointerEvent) => {
+      const press = gripPress
+      if (!press) return
+      if (!pointerDrag) {
+        if (Math.hypot(event.clientX - press.x, event.clientY - press.y) <= 5) return
+        if (!beginPointerDrag(press, event)) return
+      }
+      const drag = pointerDrag
+      if (!drag) return
+      event.preventDefault()
+      if (ghostEl) {
+        ghostEl.style.left = `${Math.round(event.clientX - drag.grabX * drag.scale)}px`
+        ghostEl.style.top = `${Math.round(event.clientY - drag.grabY * drag.scale)}px`
+      }
+      const view = currentView()
+      if (!view) return
+      if (surface) {
+        const sr = surface.getBoundingClientRect()
+        if (event.clientY < sr.top + 60) surface.scrollBy(0, -18)
+        else if (event.clientY > sr.bottom - 60) surface.scrollBy(0, 18)
+      }
+      updatePointerDropTarget(view, event.clientY)
+    }
+
+    const onGripPointerUp = (event: PointerEvent) => {
+      const drag = pointerDrag
+      if (!drag) return
+      const view = currentView()
+      if (view) updatePointerDropTarget(view, event.clientY)
+      const insertAt = drag.insertAt
+      // 提交前按“当前 DOM 的块元素”再确认一次源块位置：
+      // 拖拽期间可能发生重排/重渲染，直接沿用开始时记录的位置有搬错块的风险
+      const sourceEl = draggingSource
+      const freshPos =
+        view && sourceEl && sourceEl.isConnected ? blockPosByIdentity(view, sourceEl) : null
+      cleanupPointerDrag()
+      gripPress = null
+      handleDragStarted = false
+      // 表格拖拽结束先收起激活态：文档事务会触发手柄重算位置，
+      // 若此时还带着让位标记，手柄会停在被推出去的老坐标上
+      if (drag.sourceType === 'table') clearTableActivation()
+      try {
+        if (!view || insertAt == null) return
+        // 表格的 NodeView 在装饰更新时会重建 DOM（update() 对未变内容返回 false），
+        // 身份比对必然失效；拖拽期间文档未变，退回开始记录的位置并校验类型/尺寸
+        const startNode = view.state.doc.nodeAt(drag.sourcePos)
+        const pos =
+          freshPos ??
+          (startNode && startNode.type.name === drag.sourceType && startNode.nodeSize === drag.sourceSize
+            ? drag.sourcePos
+            : null)
+        if (pos == null) return
+        const node = view.state.doc.nodeAt(pos)
+        if (!node) return
+        const size = Math.max(node.nodeSize, drag.sourceSize)
+        if (insertAt >= pos && insertAt <= pos + size) return
+        const slice = view.state.doc.slice(pos, pos + size)
+        const collapsedBefore = headingFoldKey.getState(view.state) ?? []
+        const tr = view.state.tr.delete(pos, pos + size)
+        const mapped = tr.mapping.map(insertAt)
+        tr.insert(mapped, slice.content)
+        const remapFolded = (foldPos: number) =>
+          foldPos >= pos && foldPos < pos + size
+            ? mapped + (foldPos - pos)
+            : tr.mapping.map(foldPos, 1)
+        const nextCollapsed = collapsedBefore.map(remapFolded)
+        if (node.type.name === 'table') {
+          // 单元格内的选区会让表格工具保持激活、块手柄一直处于“让位”状态，
+          // 看起来就像没点表格六个点也往外偏；光标改放到表格前后最近的文本块里
+          const index = tr.doc.resolve(mapped).index(0)
+          let caret: number | null = null
+          let at = mapped + size
+          for (let i = index + 1; i < tr.doc.childCount && caret == null; i += 1) {
+            const child = tr.doc.child(i)
+            if (child.isTextblock) caret = at + 1
+            else at += child.nodeSize
+          }
+          if (caret == null) {
+            at = mapped
+            for (let i = index - 1; i >= 0 && caret == null; i -= 1) {
+              const child = tr.doc.child(i)
+              at -= child.nodeSize
+              if (child.isTextblock) caret = at + 1
+            }
+          }
+          if (caret != null) tr.setSelection(TextSelection.create(tr.doc, caret))
+        } else {
+          const caret = Math.min(mapped + 1, tr.doc.content.size)
+          tr.setSelection(TextSelection.near(tr.doc.resolve(caret), 1))
+        }
+        view.dispatch(tr.scrollIntoView())
+        if (collapsedBefore.length) {
+          const live = view.state
+          const filtered = nextCollapsed.filter(
+            (foldPos) => live.doc.nodeAt(foldPos)?.type.name === 'heading',
+          )
+          view.dispatch(live.tr.setMeta(headingFoldKey, { set: filtered }))
+        }
+        view.focus()
+      } finally {
+        if (drag.sourceType === 'table') clearTableActivation()
+      }
+    }
+
+    const onDragEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || !pointerDrag) return
+      event.preventDefault()
+      event.stopPropagation()
+      cancelPointerDrag()
+    }
+    window.addEventListener('keydown', onDragEscape, true)
+
+    /** 只认六点抓手（最后一个 operation-item）；加号已隐藏 */
+    const gripHandleOf = (target: EventTarget | null): HTMLElement | null => {
+      const el = target instanceof Element ? target : null
+      const item = el?.closest('.operation-item') as HTMLElement | null
+      if (!item) return null
+      const handle = item.closest('.milkdown-block-handle') as HTMLElement | null
+      if (!handle) return null
+      const items = handle.querySelectorAll(':scope > .operation-item')
+      if (items.length < 2 || item !== items[items.length - 1]) return null
+      return handle
+    }
+
+    /** 抓手当前指向的块：按抓手的竖向中心取，避免依赖 Crepe 内部 active 或已失效的 DOM 引用 */
+    const blockNearHandle = (handle: HTMLElement): HTMLElement | null => {
+      const r = handle.getBoundingClientRect()
+      return (
+        blockAtHandleY(r.top + r.height / 2, r.left) ??
+        blockAtHandleY(r.top + 2, r.left) ??
+        blockAtHandleY(r.bottom - 2, r.left)
+      )
+    }
+
+    /** 指针位置命中的顶层块；命中不到（块间空隙、浮层手柄上）时取竖向距离最近的块 */
+    const blockAtPointer = (x: number, y: number): HTMLElement | null => {
+      const view = currentView()
+      if (!view) return null
+      for (const el of document.elementsFromPoint(x, y)) {
+        if (!(el instanceof Element) || el === view.dom || !view.dom.contains(el)) continue
+        let cur: HTMLElement | null = el as HTMLElement
+        while (cur && cur.parentElement !== view.dom) cur = cur.parentElement
+        if (cur) return cur
+      }
+      let best: HTMLElement | null = null
+      let bestDist = Number.POSITIVE_INFINITY
+      for (const child of Array.from(view.dom.children) as HTMLElement[]) {
+        const r = child.getBoundingClientRect()
+        if (r.height <= 0) continue
+        const d = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0
+        if (d < bestDist) {
+          bestDist = d
+          best = child
+        }
+      }
+      return best
+    }
+
+    const onGripDown = (event: PointerEvent) => {
+      if (pointerDrag) cancelPointerDrag()
+      handleDragStarted = false
+      const handle = gripHandleOf(event.target)
+      if (!handle) {
+        gripPress = null
+        return
+      }
+      // 掐掉默认行为：不选中文字、不进入浏览器原生拖拽
+      event.preventDefault()
+      const view = currentView()
+      // 手柄浮在哪个块旁边就拖哪个块；指针命中只作兜底（手柄贴在块外侧时指针可能落在块外）
+      const block = blockNearHandle(handle) ?? blockAtPointer(event.clientX, event.clientY)
+      let pos: number | null = null
+      if (view && block && !block.closest('table')) pos = blockPosByIdentity(view, block)
+      gripPress = {
+        x: event.clientX,
+        y: event.clientY,
+        handle,
+        block,
+        pos
+      }
+    }
+
+    // 位移不超过 5px 视为点击：打开块菜单；超过则进入上面的指针拖拽
+    const onGripUp = (event: PointerEvent) => {
+      const press = gripPress
+      gripPress = null
+      if (!press || handleDragStarted) return
+      if (Math.hypot(event.clientX - press.x, event.clientY - press.y) > 5) return
+      if (!gripHandleOf(event.target)) return
+      const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+      if (!view) return
+      const block = blockNearHandle(press.handle) ?? press.block
+      if (!block) return
+      const pos = blockPosByIdentity(view, block)
+      if (pos == null || !view.state.doc.nodeAt(pos)) return
+      const r = press.handle.getBoundingClientRect()
+      setBlockMenu({ x: Math.round(r.right + 6), y: Math.round(r.top), pos })
+    }
+
+    const onDragStart = (event: DragEvent) => {
+      const target = event.target
+      if (!(target instanceof Element)) return
+      const handle = target.closest('.milkdown-block-handle') as HTMLElement | null
+      if (!handle) return
+      handleDragStarted = true
+      // 拖拽刚起步时指针往往已移出源块（块间有间距，短块尤甚），按手柄锚定的块取源，
+      // 否则取不到源块就会退回浏览器默认拖放，落点会插进引用等容器里
+      const block = gripPress?.block ?? blockNearHandle(handle) ?? blockAtY(pointerY)
+      if (!block || block.closest('table') || !event.dataTransfer) return
+      draggingSource = block
+      const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+      const pos = gripPress?.pos ?? (view ? blockPosByIdentity(view, block) : null)
+      dragSource = pos != null && view?.state.doc.nodeAt(pos)
+        ? { pos, size: view.state.doc.nodeAt(pos)!.nodeSize }
+        : null
+      block.classList.add('weft-block-dragging')
+      const r = block.getBoundingClientRect()
+      event.dataTransfer.effectAllowed = 'move'
+      event.dataTransfer.setDragImage(
+        block,
+        Math.min(Math.max(pointerX - r.left, 12), Math.max(r.width - 12, 12)),
+        Math.min(Math.max(pointerY - r.top, 10), Math.max(r.height - 10, 10))
+      )
+    }
+
+    // Crepe 的块拖拽依赖内部 active 节点；手柄被吸附逻辑强行保活时 active 可能已经清空，
+    // 它可能沿用上一次的 NodeSelection（例如误把首个标题当成源块）。这里统一以“手柄锚定的块”
+    // 为准，并清掉它塞进去的陈旧 dragging，真正搬动交给下面的 drop 处理。
+    const ensureBlockDrag = (event: DragEvent) => {
+      const target = event.target
+      if (!(target instanceof Element) || !event.dataTransfer) return
+      const handle = target.closest('.milkdown-block-handle') as HTMLElement | null
+      if (!handle) return
+      const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+      if (!view) return
+      const block = gripPress?.block ?? blockNearHandle(handle) ?? draggingSource
+      const pos =
+        gripPress?.pos ??
+        (block && !block.closest('table') && block.parentElement === view.dom
+          ? blockPosByIdentity(view, block)
+          : null)
+      const node = pos != null ? view.state.doc.nodeAt(pos) : null
+      ;(view as unknown as { dragging: unknown }).dragging = null
+      if (pos == null || !node || !NodeSelection.isSelectable(node)) {
+        // 定位不到源块就取消这次拖拽，绝不退回 PM 的旧选区拖放
+        event.preventDefault()
+        return
+      }
+      dragSource = { pos, size: node.nodeSize }
+      try {
+        const selection = NodeSelection.create(view.state.doc, pos)
+        const slice = selection.content()
+        const { dom, text } = view.serializeForClipboard(slice)
+        event.dataTransfer.clearData()
+        event.dataTransfer.effectAllowed = 'copyMove'
+        event.dataTransfer.setData('text/html', dom.innerHTML)
+        event.dataTransfer.setData('text/plain', text)
+      } catch {
+        /* 解析不到块时保留浏览器默认拖拽 */
+      }
+    }
+
+    // 块拖拽的落点自己算：删除源块 + 插入到目标位置，避免浏览器/PM 默认行为插成副本或删错块
+    // 代码块里嵌套着 CodeMirror 等编辑区，默认不接收 drop，浏览器会在这些区域取消拖放。
+    // 手柄发起的块拖拽把整个编辑区标记为可放置，drop 才会稳定派发到下面的 onDrop
+    const onBlockDragOver = (event: DragEvent) => {
+      if (!dragSource) return
+      event.preventDefault()
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+    }
+
+    const onDrop = (event: DragEvent) => {
+      const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+      // 手柄发起的拖拽即使没解析出源块，也要拦住 PM 的默认处理，
+      // 否则它会沿用 mousedown 时缓存的旧 NodeSelection 去搬错块
+      if (!view || !handleDragStarted) return
+      event.preventDefault()
+      event.stopPropagation()
+      host.querySelectorAll<HTMLElement>('.crepe-drop-cursor').forEach((el) => {
+        el.style.display = 'none'
+      })
+      const source = dragSource
+      dragSource = null
+      if (!source) return
+      const hit = view.posAtCoords({ left: event.clientX, top: event.clientY })
+      const doc = view.state.doc
+      const { pos: sourcePos, size } = source
+      const sourceNode = doc.nodeAt(sourcePos)
+      if (!sourceNode || size <= 0) return
+
+      let insertAt: number | null = null
+      const blockEl = blockAtY(event.clientY)
+      const blockPos = blockEl ? blockPositionOf(view, blockEl) : null
+      if (blockPos != null && blockEl) {
+        const r = blockEl.getBoundingClientRect()
+        const blockSize = doc.nodeAt(blockPos)?.nodeSize ?? 0
+        insertAt = event.clientY > r.top + r.height / 2 ? blockPos + blockSize : blockPos
+      } else if (hit) {
+        const $hit = doc.resolve(hit.pos)
+        insertAt = $hit.depth >= 1 ? $hit.before(1) : hit.pos
+      } else {
+        // 指针落在正文上沿之外（例如拖到顶部工具栏附近）：按位置贴到文档首/尾
+        const vr = view.dom.getBoundingClientRect()
+        insertAt = event.clientY < vr.top ? 0 : doc.content.size
+      }
+      if (insertAt == null) return
+      if (insertAt >= sourcePos && insertAt <= sourcePos + size) return
+
+      const tr = view.state.tr.delete(sourcePos, sourcePos + size)
+      const mapped = tr.mapping.map(insertAt)
+      tr.insert(mapped, sourceNode)
+      tr.setSelection(TextSelection.near(tr.doc.resolve(mapped + 1), 1))
+      view.dispatch(tr.scrollIntoView())
+      view.focus()
+    }
+
+    const onDragEnd = () => {
+      if (pointerDrag) return
+      draggingSource?.classList.remove('weft-block-dragging')
+      draggingSource = null
+      dragSource = null
+      window.setTimeout(() => {
+        handleDragStarted = false
+      }, 0)
+    }
+    const onGripCancel = () => {
+      cancelPointerDrag()
+      gripPress = null
+    }
+    host.addEventListener('pointerdown', onGripDown, true)
+    host.addEventListener('pointerup', onGripUp, true)
+    host.addEventListener('pointercancel', onGripCancel)
+    window.addEventListener('pointermove', onGripMove, { passive: false })
+    window.addEventListener('pointerup', onGripPointerUp)
+    host.addEventListener('dragstart', onDragStart, true)
+    host.addEventListener('dragstart', ensureBlockDrag)
+    host.addEventListener('dragover', onBlockDragOver, true)
+    host.addEventListener('drop', onDrop, true)
+    // 正文上沿之外的留白（例如拖到顶部工具栏下方）不属于 host，补在滚动容器上接收，
+    // 否则这里不允许放置，drop 根本不会触发，块就拖不到文档最前
+    surface?.addEventListener('dragover', onBlockDragOver)
+    surface?.addEventListener('drop', onDrop)
+    host.addEventListener('dragend', onDragEnd, true)
+    window.addEventListener('keydown', onModKey)
+    window.addEventListener('keyup', onModKey)
+    window.addEventListener('blur', clearModCursor)
+    host.addEventListener('click', onClick, true)
+    host.addEventListener('dblclick', onDblClick)
+    host.addEventListener('dblclick', onCodeBlockDblClick)
+    host.addEventListener('mousedown', onBlockGapPointerDown, true)
+    host.addEventListener('mousedown', onMouseDown)
+    host.addEventListener('mousedown', onClearCodeSel, true)
+    host.addEventListener('mousedown', onCodeBlockPadDown, true)
+    host.addEventListener('keydown', onTableTab, true)
+    return () => {
+      document.removeEventListener('mousedown', onDocDown)
+      host.removeEventListener('contextmenu', onContextMenu, true)
+      host.removeEventListener('pointerdown', onTableCellDown, true)
+      host.removeEventListener('click', onTripleClick, true)
+      host.removeEventListener('pointerdown', onRightDown)
+      host.removeEventListener('pointerover', labelHandle)
+      host.removeEventListener('mousemove', onMouseMove)
+      window.clearTimeout(staleTimer)
+      host.removeEventListener('pointerdown', onGripDown, true)
+      host.removeEventListener('pointerup', onGripUp, true)
+      host.removeEventListener('pointercancel', onGripCancel)
+      window.removeEventListener('pointermove', onGripMove)
+      window.removeEventListener('pointerup', onGripPointerUp)
+      window.removeEventListener('dragstart', blockNativeHandleDrag, true)
+      window.removeEventListener('dragend', blockNativeHandleDragEnd, true)
+      window.removeEventListener('keydown', onDragEscape, true)
+      cleanupPointerDrag()
+      host.removeEventListener('dragstart', onDragStart, true)
+      host.removeEventListener('dragstart', ensureBlockDrag)
+      host.removeEventListener('dragover', onBlockDragOver, true)
+      host.removeEventListener('drop', onDrop, true)
+      surface?.removeEventListener('dragover', onBlockDragOver)
+      surface?.removeEventListener('drop', onDrop)
+      host.removeEventListener('dragend', onDragEnd, true)
+      surface?.removeEventListener('mousemove', onSurfaceMove)
+      window.removeEventListener('mousemove', onGlobalMove)
+      handleObserver.disconnect()
+      window.removeEventListener('keydown', onModKey)
+      window.removeEventListener('keyup', onModKey)
+      window.removeEventListener('blur', clearModCursor)
+      host.removeEventListener('click', onClick, true)
+      host.removeEventListener('dblclick', onDblClick)
+      host.removeEventListener('dblclick', onCodeBlockDblClick)
+      host.removeEventListener('mousedown', onBlockGapPointerDown, true)
+      host.removeEventListener('mousedown', onMouseDown)
+      host.removeEventListener('mousedown', onClearCodeSel, true)
+      host.removeEventListener('mousedown', onCodeBlockPadDown, true)
+      host.removeEventListener('keydown', onTableTab, true)
+    }
+  }, [])
+
+  // 右键菜单里的格式与粘贴动作
+  useEffect(() => {
+    return bridge.editor.onAction(({ action, payload }) => {
+      const editor = crepeRef.current?.editor.ctx.get(editorViewCtx)
+      if (!editor) return
+      const { state } = editor
+      const { from, to } = state.selection
+      if (action === 'paste-plain') {
+        const text = String(payload ?? '')
+        if (!text) return
+        editor.dispatch(state.tr.insertText(text, from, to).scrollIntoView())
+        editor.focus()
+        return
+      }
+      const markName = action === 'bold' ? 'strong' : action === 'italic' ? 'em' : 'code_inline'
+      const type = state.schema.marks[markName] ?? (action === 'code' ? state.schema.marks.inlineCode : undefined)
+      if (!type || from === to) return
+      const active = type.isInSet(state.storedMarks ?? state.selection.$from.marks())
+      const tr = state.tr
+      if (active) tr.removeMark(from, to, type)
+      else tr.addMark(from, to, type.create())
+      editor.dispatch(tr.scrollIntoView())
+      editor.focus()
+    })
+  }, [])
+
+  useEffect(() => {
+    const offImage = bridge.capture.onInsertImage(({ url, alt }) => {
+      const crepe = crepeRef.current
+      if (!crepe) return
+      try {
+        const view = crepe.editor.ctx.get(editorViewCtx)
+        const { state } = view
+        const type = state.schema.nodes['image-block']
+        if (!type) throw new Error('缺少图片节点')
+        const node = type.create({ src: url, caption: alt || '', ratio: 1 })
+        const $from = state.selection.$from
+        const pos = $from.depth >= 1 ? $from.after(1) : Math.min(state.doc.content.size, 1)
+        view.dispatch(state.tr.insert(pos, node).scrollIntoView())
+        view.focus()
+        useWeft.getState().showToast('截图已插入文档')
+      } catch {
+        useWeft.getState().showToast('插入图片失败，请把光标放到正文中重试', 'error')
+      }
+    })
+    const offText = bridge.capture.onInsertText((text) => {
+      const crepe = crepeRef.current
+      if (!crepe || !text) return
+      try {
+        const view = crepe.editor.ctx.get(editorViewCtx)
+        const { state } = view
+        view.dispatch(
+          state.tr
+            .insertText(text, state.selection.from, state.selection.to)
+            .scrollIntoView()
+        )
+        view.focus()
+        useWeft.getState().showToast('已插入识别文字')
+      } catch {
+        useWeft.getState().showToast('插入文字失败', 'error')
+      }
+    })
+    return () => {
+      offImage()
+      offText()
+    }
+  }, [])
+
+  useEffect(() => {
+    const paneFocused = () => {
+      const host = hostRef.current
+      if (!host) return false
+      const active = document.activeElement
+      return !!(active && host.contains(active))
+    }
+
+    const scrollToBlock = (target: Element | null | undefined, align: ScrollLogicalPosition = 'center') => {
+      if (!target) return false
+      if (target instanceof HTMLElement) target.style.scrollMarginTop = align === 'start' ? '12px' : ''
+      target.scrollIntoView({ behavior: 'smooth', block: align })
+      flashElement(target as HTMLElement)
+      return true
+    }
+
+    const onHeading = (event: Event) => {
+      const detail = (event as CustomEvent<{ text: string; line: number }>).detail
+      const host = hostRef.current
+      if (!host || !detail?.text) return
+      const domHeadings = Array.from(host.querySelectorAll('h1, h2, h3, h4, h5, h6'))
+      const outline = useWeft.getState().headings
+      const want = detail.text.trim()
+      const index = outline.findIndex(
+        (item) => item.text.trim() === want && (!detail.line || item.line === detail.line)
+      )
+      const matched =
+        (index >= 0 ? domHeadings[index] : undefined) ??
+        domHeadings.find((node) => (node.textContent || '').trim() === want)
+      if (!matched) return
+      event.preventDefault()
+      if (matched instanceof HTMLElement) matched.style.scrollMarginTop = '16px'
+      matched.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      flashHeading(host, want, index)
+    }
+
+    const onLine = (event: Event) => {
+      const detail = (event as CustomEvent<{ line: number; text?: string; keyword?: string }>).detail
+      const scroller = scrollRef.current
+      if (!scroller) return
+      const markdownLines = Math.max(1, lastEmitted.current.split(/\r?\n/).length)
+      const ratio = Math.min(1, Math.max(0, (detail.line - 1) / markdownLines))
+      if (scrollToTextBlock(hostRef.current, detail.text ?? '', { keyword: detail.keyword, ratio })) {
+        event.preventDefault()
+        return
+      }
+      if (detail.text) return
+      scroller.scrollTo({ top: ratio * (scroller.scrollHeight - scroller.clientHeight), behavior: 'smooth' })
+    }
+
+    const onDiagram = (event: Event) => {
+      const detail = (event as CustomEvent<{ index: number }>).detail
+      const blocks = Array.from(
+        hostRef.current?.querySelectorAll('.milkdown-code-block:has(.weft-mermaid)') ?? []
+      )
+      scrollToBlock(blocks[detail.index] ?? blocks[0])
+    }
+
+    const onInsert = (event: Event) => {
+      if (splitPaneRef.current && !paneFocused()) return
+      const detail = (event as CustomEvent<{ presetId?: string }>).detail ?? {}
+      const preset = DIAGRAM_PRESETS.find((item) => item.id === detail.presetId) ?? DIAGRAM_PRESETS[0]
+      const crepe = crepeRef.current
+      if (!crepe) return
+      try {
+        const view = crepe.editor.ctx.get(editorViewCtx)
+        const { state } = view
+        const node = state.schema.nodes.code_block.create(
+          { language: 'mermaid' },
+          state.schema.text(preset.code)
+        )
+        view.dispatch(state.tr.replaceSelectionWith(node).scrollIntoView())
+        view.focus()
+        useWeft.getState().showToast(`已插入${preset.label}`)
+      } catch {
+        useWeft.getState().showToast('插入图表失败，请把光标放到正文中重试', 'error')
+      }
+    }
+
+    /** 新插入的代码块：把光标送进块内的 CodeMirror，而不是停在块后面的正文里 */
+    const focusCodeBlockEditor = (view: ProseEditorView, node: ProseNode) => {
+      type Spec = { cm?: EditorView; initializeCodeMirror?: () => void }
+      const doc = view.state.doc
+      let index = -1
+      doc.forEach((child, _offset, i) => {
+        if (child === node) index = i
+      })
+      if (index < 0) {
+        doc.forEach((child, _offset, i) => {
+          if (index < 0 && child.type.name === 'code_block' && !child.attrs.language) index = i
+        })
+      }
+      if (index < 0) return
+      let tries = 0
+      const attempt = () => {
+        const dom = view.dom.children[index] as HTMLElement | undefined
+        const el = dom
+          ? dom.classList.contains('milkdown-code-block')
+            ? dom
+            : dom.querySelector<HTMLElement>('.milkdown-code-block')
+          : null
+        if (el) {
+          const spec = (el as unknown as { pmViewDesc?: { spec?: Spec } }).pmViewDesc?.spec
+          if (spec?.cm) {
+            spec.cm.focus()
+            spec.cm.dispatch({ selection: { anchor: 0 } })
+            // PM 的选区同步可能事后把焦点抢回正文，落定后再确认一次
+            const cm = spec.cm
+            window.setTimeout(() => {
+              if (el.isConnected && !el.contains(document.activeElement)) {
+                cm.focus()
+                cm.dispatch({ selection: { anchor: 0 } })
+              }
+            }, 260)
+            return
+          }
+          if (!el.querySelector('.cm-editor')) spec?.initializeCodeMirror?.()
+        }
+        // rAF 在后台标签页会被节流，这里用定时器保底重试 3 秒
+        if (tries < 60) {
+          tries += 1
+          window.setTimeout(attempt, 50)
+        }
+      }
+      attempt()
+    }
+
+    const onInsertCode = () => {
+      if (splitPaneRef.current && !paneFocused()) return
+      const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+      if (!view) return
+      const { state } = view
+      const type = state.schema.nodes.code_block
+      if (!type) return
+      const node = type.create({ language: '' })
+      const $from = state.selection.$from
+      for (let depth = $from.depth; depth > 0; depth -= 1) {
+        if ($from.node(depth).type === type) {
+          const pos = $from.after(depth)
+          const tr = state.tr.insert(pos, node)
+          tr.setSelection(TextSelection.create(tr.doc, pos + 1))
+          view.dispatch(tr.scrollIntoView())
+          focusCodeBlockEditor(view, node)
+          syncCodeBlockLanguageLabels(view.dom)
+          return
+        }
+      }
+      const at = state.selection.from
+      const tr = state.tr.replaceSelectionWith(node)
+      tr.setSelection(TextSelection.create(tr.doc, at + 1))
+      view.dispatch(tr.scrollIntoView())
+      focusCodeBlockEditor(view, node)
+      syncCodeBlockLanguageLabels(view.dom)
+    }
+
+    const onToggleInline = () => {
+      if (splitPaneRef.current && !paneFocused()) return
+      const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+      if (!view) return
+      const mark = view.state.schema.marks.code_inline ?? view.state.schema.marks.inlineCode
+      if (!mark) return
+      toggleMark(mark)(view.state, view.dispatch)
+      view.focus()
+    }
+
+    window.addEventListener('weft:goto-heading', onHeading)
+    window.addEventListener('weft:goto-line', onLine)
+    window.addEventListener('weft:focus-diagram', onDiagram)
+    window.addEventListener('weft:insert-diagram', onInsert)
+    window.addEventListener('weft:insert-code', onInsertCode)
+    window.addEventListener('weft:toggle-code', onToggleInline)
+    return () => {
+      window.removeEventListener('weft:goto-heading', onHeading)
+      window.removeEventListener('weft:goto-line', onLine)
+      window.removeEventListener('weft:focus-diagram', onDiagram)
+      window.removeEventListener('weft:insert-diagram', onInsert)
+      window.removeEventListener('weft:insert-code', onInsertCode)
+      window.removeEventListener('weft:toggle-code', onToggleInline)
+    }
+  }, [])
+
+  const runTableCommand = (command: Command) => {
+    const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+    if (!view) return
+    command(view.state, view.dispatch, view)
+    view.focus()
+    // 加减行列后表格尺寸会变，下一帧重新贴合
+    requestAnimationFrame(() => syncTableBar())
+  }
+
+  // 网格显示的是文档里的行列。改大小只在表格末尾增减，不会插到现有内容中间。
+  const applyGridSize = (rows: number, cols: number) => {
+    const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+    if (!view) return
+    const targetRows = Math.max(1, Math.min(20, rows))
+    const targetCols = Math.max(1, Math.min(12, cols))
+
+    const jumpEnd = () => {
+      const located = locateTable(view.state)
+      if (!located) return null
+      const map = TableMap.get(located.node)
+      if (!selectTableCell(view, map.height - 1, map.width - 1)) return null
+      return locateTable(view.state)
+    }
+
+    let located = jumpEnd()
+    if (!located) return
+    let guard = 0
+    while (TableMap.get(located.node).height < targetRows && guard < 24) {
+      guard += 1
+      if (!addRowAfter(view.state, view.dispatch)) break
+      located = jumpEnd()
+      if (!located) return
+    }
+    guard = 0
+    while (TableMap.get(located.node).height > targetRows && guard < 24) {
+      guard += 1
+      if (!deleteRow(view.state, view.dispatch)) break
+      located = jumpEnd()
+      if (!located) return
+    }
+    guard = 0
+    while (TableMap.get(located.node).width < targetCols && guard < 16) {
+      guard += 1
+      if (!addColumnAfter(view.state, view.dispatch)) break
+      located = jumpEnd()
+      if (!located) return
+    }
+    guard = 0
+    while (TableMap.get(located.node).width > targetCols && guard < 16) {
+      guard += 1
+      if (!deleteColumn(view.state, view.dispatch)) break
+      located = jumpEnd()
+      if (!located) return
+    }
+    const map = TableMap.get(located.node)
+    setTableSize({ rows: map.height, cols: map.width })
+    view.focus()
+    setGridMenu(false)
+    setGridHover(null)
+    scheduleSyncTableBar()
+  }
+
+  const openGridMenu = () => {
+    const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+    const fromDoc = view ? tableMapSize(view.state) : null
+    const rows = fromDoc?.rows ?? tableRef.current?.rows.length ?? 1
+    const cols = fromDoc?.cols ?? tableRef.current?.rows[0]?.cells.length ?? 1
+    setTableSize({ rows, cols })
+    setGridHover({ rows: Math.min(rows, 10), cols: Math.min(cols, 10) })
+    setGridMenu(true)
+    setTableMenu(false)
+  }
+
+  const runEditorAction = (action: EditorAction) => {
+    const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+    if (!view) return
+    // 菜单来自代码块：文本编辑动作都作用在块内的 CodeMirror 上
+    const cmView = menuCmRef.current
+    menuCmRef.current = null
+    if (cmView) {
+      if (action === 'undo' || action === 'redo') {
+        ;(action === 'undo' ? undo : redo)(view.state, view.dispatch)
+        cmView.focus()
+        return
+      }
+      if (action === 'select-all') {
+        cmView.dispatch({ selection: { anchor: 0, head: cmView.state.doc.length } })
+        cmView.focus()
+        return
+      }
+      if (action === 'toggle-comment') {
+        toggleCodeComment(cmView)
+        cmView.focus()
+        return
+      }
+      runCmMenuAction(cmView, action, pathRef.current)
+      return
+    }
+    const { state, schema } = { state: view.state, schema: view.state.schema }
+    const focus = () => view.focus()
+    const insertAfterBlock = (node: ProseNode) => {
+      const $from = view.state.selection.$from
+      const pos = $from.depth >= 1 ? $from.after(1) : view.state.selection.to
+      view.dispatch(view.state.tr.insert(pos, node).scrollIntoView())
+      focus()
+    }
+
+    if (action === 'cut') {
+      void performEditorCut({ proseView: view, proseHost: hostRef.current }).then((ok) => {
+        if (ok) useWeft.getState().showToast('已剪切')
+        else focus()
+      })
+      return
+    }
+    if (action === 'copy') {
+      void performEditorCopy({ proseView: view, proseHost: hostRef.current }).then((ok) => {
+        if (ok) useWeft.getState().showToast('已复制')
+        else {
+          useWeft.getState().showToast('没有可复制的内容', 'error')
+          focus()
+        }
+      })
+      return
+    }
+    if (action === 'paste') {
+      void performEditorPaste({
+        runner: crepeRef.current?.editor ?? null,
+        proseView: view,
+      }).then((ok) => {
+        if (ok) useWeft.getState().showToast('已粘贴')
+        else {
+          useWeft.getState().showToast('无法读取剪贴板', 'error')
+          focus()
+        }
+      })
+      return
+    }
+    if (action === 'delete') {
+      deleteSelection(state, view.dispatch)
+      focus()
+      return
+    }
+    if (action === 'copy-md') {
+      void performEditorCopyMarkdown({
+        runner: crepeRef.current?.editor ?? null,
+        proseView: view,
+        proseHost: hostRef.current,
+      }).then((ok) => {
+        if (ok) useWeft.getState().showToast('已复制 Markdown')
+        else {
+          useWeft.getState().showToast('没有可复制的内容', 'error')
+          focus()
+        }
+      })
+      return
+    }
+    if (action === 'copy-plain') {
+      void performEditorCopyPlain({ proseView: view, proseHost: hostRef.current }).then((ok) => {
+        if (ok) useWeft.getState().showToast('已复制纯文本')
+        else {
+          useWeft.getState().showToast('没有可复制的内容', 'error')
+          focus()
+        }
+      })
+      return
+    }
+    if (action === 'paste-md') {
+      void performEditorPasteMarkdown({
+        runner: crepeRef.current?.editor ?? null,
+        proseView: view,
+      }).then((ok) => {
+        if (ok) useWeft.getState().showToast('已粘贴')
+        else {
+          useWeft.getState().showToast('无法读取剪贴板', 'error')
+          focus()
+        }
+      })
+      return
+    }
+    if (action === 'paste-plain') {
+      void performEditorPaste({
+        runner: crepeRef.current?.editor ?? null,
+        proseView: view,
+        plain: true,
+      }).then((ok) => {
+        if (ok) useWeft.getState().showToast('已粘贴')
+        else {
+          useWeft.getState().showToast('无法读取剪贴板', 'error')
+          focus()
+        }
+      })
+      return
+    }
+    if (action === 'bold' || action === 'italic' || action === 'code' || action === 'strike') {
+      const name =
+        action === 'bold' ? 'strong' : action === 'italic' ? 'em' : action === 'strike' ? 'strike_through' : 'code_inline'
+      const type = schema.marks[name] ?? (action === 'code' ? schema.marks.inlineCode : undefined)
+      if (type) toggleMark(type)(state, view.dispatch)
+      focus()
+      return
+    }
+    if (action === 'link') {
+      const href = window.prompt('链接地址', 'https://')
+      if (!href) return
+      const type = schema.marks.link
+      if (!type) return
+      const { from, to } = state.selection
+      if (from === to) {
+        const text = window.prompt('链接文字', href) || href
+        view.dispatch(
+          state.tr.insertText(text, from, to).addMark(from, from + text.length, type.create({ href }))
+        )
+      } else {
+        toggleMark(type, { href })(state, view.dispatch)
+      }
+      focus()
+      return
+    }
+    if (action === 'quote') {
+      const type = schema.nodes.blockquote
+      if (!type) return
+      let inside = false
+      const $from = state.selection.$from
+      for (let depth = $from.depth; depth > 0; depth -= 1) {
+        if ($from.node(depth).type === type) inside = true
+      }
+      if (inside) lift(state, view.dispatch)
+      else wrapIn(type)(state, view.dispatch)
+      focus()
+      return
+    }
+    if (action === 'bullet' || action === 'ordered' || action === 'task') {
+      const listName = action === 'ordered' ? 'ordered_list' : 'bullet_list'
+      const list = schema.nodes[listName]
+      const item = schema.nodes.list_item
+      if (list) wrapInList(list)(state, view.dispatch)
+      if (action === 'task' && item) {
+        const next = view.state
+        const $pos = next.selection.$from
+        for (let depth = $pos.depth; depth > 0; depth -= 1) {
+          if ($pos.node(depth).type !== item) continue
+          const node = $pos.node(depth)
+          view.dispatch(
+            next.tr.setNodeMarkup($pos.before(depth), undefined, {
+              ...node.attrs,
+              checked: node.attrs.checked == null ? false : null,
+            })
+          )
+          break
+        }
+      }
+      focus()
+      return
+    }
+    if (action === 'paragraph' && schema.nodes.paragraph) {
+      setBlockType(schema.nodes.paragraph)(state, view.dispatch)
+      focus()
+      return
+    }
+    if (/^h[1-6]$/.test(action)) {
+      if (schema.nodes.heading) {
+        setBlockType(schema.nodes.heading, { level: Number(action.slice(1)) })(state, view.dispatch)
+      }
+      focus()
+      return
+    }
+    if (action === 'math-inline') {
+      const type = schema.nodes.math_inline
+      if (!type) return
+      const selected = state.selection.empty ? '' : state.doc.textBetween(state.selection.from, state.selection.to, '')
+      view.dispatch(state.tr.replaceSelectionWith(type.create({ value: selected || 'x' })).scrollIntoView())
+      focus()
+      return
+    }
+    if (action === 'math-block' && schema.nodes.code_block) {
+      insertAfterBlock(
+        schema.nodes.code_block.create({ language: 'latex' }, schema.text('E = mc^2'))
+      )
+      return
+    }
+    if (action === 'codeblock' && schema.nodes.code_block) {
+      setBlockType(schema.nodes.code_block)(view.state, view.dispatch)
+      focus()
+      return
+    }
+    if (action === 'hr' && schema.nodes.hr) {
+      insertAfterBlock(schema.nodes.hr.create())
+      return
+    }
+    if (action === 'table') {
+      const cell = schema.nodes.table_cell
+      const header = schema.nodes.table_header
+      const row = schema.nodes.table_row
+      const head = schema.nodes.table_header_row
+      const table = schema.nodes.table
+      const paragraph = schema.nodes.paragraph
+      if (!cell || !header || !row || !head || !table || !paragraph) return
+      const makeRow = (headRow: boolean) =>
+        (headRow ? head : row).create(
+          null,
+          Array.from({ length: 3 }, () =>
+            (headRow ? header : cell).create(null, paragraph.create())
+          )
+        )
+      insertAfterBlock(table.create(null, [makeRow(true), makeRow(false), makeRow(false)]))
+      return
+    }
+    if (action === 'mermaid' && schema.nodes.code_block) {
+      insertAfterBlock(
+        schema.nodes.code_block.create(
+          { language: 'mermaid' },
+          schema.text('flowchart TD\n  A[开始] --> B[结束]')
+        )
+      )
+      return
+    }
+    if (action === 'image') {
+      const input = document.createElement('input')
+      input.type = 'file'
+      input.accept = 'image/*'
+      input.onchange = () => {
+        const file = input.files?.[0]
+        if (!file) return
+        void readAsDataURL(file).then(async (dataUrl) => {
+          const docPath = pathRef.current
+          let src = dataUrl
+          if (docPath && !docPath.startsWith('weft://')) {
+            try {
+              src = await bridge.fs.saveImage(docPath, dataUrl, file.name)
+            } catch {
+              src = dataUrl
+            }
+          }
+          const current = crepeRef.current?.editor.ctx.get(editorViewCtx)
+          if (!current) return
+          const type = current.state.schema.nodes['image-block'] ?? current.state.schema.nodes.image
+          if (!type) return
+          const node =
+            type.name === 'image-block'
+              ? type.create({ src, caption: '', ratio: 1 })
+              : type.create({ src, alt: file.name })
+          const $from = current.state.selection.$from
+          const pos = $from.depth >= 1 ? $from.after(1) : current.state.selection.to
+          current.dispatch(current.state.tr.insert(pos, node).scrollIntoView())
+          current.focus()
+        })
+      }
+      input.click()
+    }
+  }
+
+  useEffect(() => {
+    const host = hostRef.current
+    if (!host) return
+    const onMdShortcut = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || !event.shiftKey || event.altKey) return
+      const key = event.key.toLowerCase()
+      if (key !== 'c' && key !== 'v') return
+      if (!host.contains(event.target as Node)) return
+      const t = event.target
+      if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement) return
+      event.preventDefault()
+      runEditorAction(key === 'c' ? 'copy-md' : 'paste-md')
+    }
+    host.addEventListener('keydown', onMdShortcut, true)
+    return () => host.removeEventListener('keydown', onMdShortcut, true)
+  }, [])
+
+  const clearMotion = () => {
+    const table = tableRef.current
+    if (!table) return
+    table.querySelectorAll('tr, td, th').forEach((node) => {
+      const el = node as HTMLElement
+      el.style.transform = ''
+      el.style.zIndex = ''
+      el.classList.remove('is-row-lift', 'is-col-lift')
+    })
+  }
+
+  const onGripDown = (kind: 'row' | 'col', index: number, event: ReactPointerEvent<HTMLButtonElement>) => {
+    event.preventDefault()
+    event.stopPropagation()
+    const table = tableRef.current
+    if (!table) return
+    const slots =
+      kind === 'row'
+        ? Array.from(table.rows).map((row) => {
+            const rect = row.getBoundingClientRect()
+            return { start: rect.top, size: rect.height }
+          })
+        : Array.from(table.rows[0]?.cells ?? []).map((cell) => {
+            const rect = cell.getBoundingClientRect()
+            return { start: rect.left, size: rect.width }
+          })
+    dragRef.current = {
+      kind,
+      from: index,
+      to: index,
+      grab: kind === 'row' ? event.clientY : event.clientX,
+      slots,
+    }
+    setDropIndex(index)
+    setDragPoint({ x: event.clientX, y: event.clientY })
+    const move = (ev: PointerEvent) => {
+      const drag = dragRef.current
+      const current = tableRef.current
+      if (!drag || !current) return
+      const point = drag.kind === 'row' ? ev.clientY : ev.clientX
+      let to = Math.max(0, drag.slots.length - 1)
+      for (let slotIndex = 0; slotIndex < drag.slots.length; slotIndex += 1) {
+        const slot = drag.slots[slotIndex]
+        if (point < slot.start + slot.size / 2) {
+          to = slotIndex
+          break
+        }
+      }
+      drag.to = to
+      setDropIndex(to)
+      setDragPoint({ x: ev.clientX, y: ev.clientY })
+      const slot = drag.slots[to]
+      if (!slot) {
+        setDropLine(null)
+        return
+      }
+      const box = current.getBoundingClientRect()
+      const edge = drag.from < to ? slot.start + slot.size : slot.start
+      if (drag.kind === 'row') setDropLine({ x: box.left, y: edge, w: box.width, h: 2 })
+      else setDropLine({ x: edge, y: box.top, w: 2, h: box.height })
+    }
+    const up = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+      window.removeEventListener('pointercancel', up)
+      const drag = dragRef.current
+      const current = tableRef.current
+      dragRef.current = null
+      setDropIndex(null)
+      setDragPoint(null)
+      setDropLine(null)
+      clearMotion()
+      if (!drag || !current || drag.from === drag.to) return
+      const editorView = crepeRef.current?.editor.ctx.get(editorViewCtx)
+      if (editorView) reorderTable(editorView, current, drag.kind, drag.from, drag.to)
+      window.requestAnimationFrame(() => syncTableBar())
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+    window.addEventListener('pointercancel', up)
+  }
+
+  const tableActions: { icon: string; label: string; run: () => void }[] = [
+    { icon: 'align-left', label: '左对齐', run: () => runTableCommand(setColumnAlignment('left')) },
+    { icon: 'align-center', label: '居中', run: () => runTableCommand(setColumnAlignment('center')) },
+    { icon: 'align-right', label: '右对齐', run: () => runTableCommand(setColumnAlignment('right')) },
+  ]
+
+  // Typora 的表格菜单：增删行列和整表都在这里
+  const tableMenuActions: { label: string; run: Command }[] = [
+    { label: '上方插入行', run: addRowBefore },
+    { label: '下方插入行', run: addRowAfter },
+    { label: '左侧插入列', run: addColumnBefore },
+    { label: '右侧插入列', run: addColumnAfter },
+    { label: '删除本行', run: deleteRow },
+    { label: '删除本列', run: deleteColumn },
+    { label: '上移本行', run: shiftRow(-1) },
+    { label: '下移本行', run: shiftRow(1) },
+    { label: '左移本列', run: shiftColumn(-1) },
+    { label: '右移本列', run: shiftColumn(1) },
+  ]
+
+  // 表格贴着视口顶部时菜单只能往下开，其它时候往上开，避免压住表头
+  const menuDown = !!tableBar && tableBar.top < 240
+  // 表格靠右时网格改成右对齐，避免超出窗口
+  const gridRight = !!tableBar && tableBar.left + 220 > window.innerWidth
+
+  return (
+    <div
+      className={`editor-scroll ${splitPane ? 'is-split-pane' : ''} ${editable ? '' : 'is-reading'}`}
+      onFocusCapture={() => {
+        if (splitPane && splitAuthorityRef) splitAuthorityRef.current = 'prose'
+      }}
+      ref={(el) => {
+        ;(scrollRef as MutableRefObject<HTMLDivElement | null>).current = el
+        if (partnerScrollRef && splitPane) partnerScrollRef.current = el
+        if (el && splitPane) onSplitScrollerReadyRef.current?.()
+      }}
+      onPointerMove={(event) => {
+        if (dragRef.current) return
+        const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+        const selectionInTable = view ? isInTable(view.state) : false
+        const target = event.target as HTMLElement | null
+        const block = target?.closest('.milkdown-table-block') as HTMLElement | null
+        const hovered = (target?.closest('table') ??
+          Array.from(block?.querySelectorAll<HTMLTableElement>('.table-wrapper table') ?? []).find(
+            (candidate) => candidate.rows.length > 0
+          ) ??
+          null) as HTMLTableElement | null
+        let table = hovered && hostRef.current?.contains(hovered) ? hovered : null
+        if (!table && tableRef.current?.isConnected) {
+          // 左侧行抓手带、上沿列抓手带也算「在表格上」，抓手才能在选区不在表格里时出现
+          const box = tableRef.current.getBoundingClientRect()
+          if (
+            event.clientX >= box.left - 36 &&
+            event.clientX <= box.right + 12 &&
+            event.clientY >= box.top - 40 &&
+            event.clientY <= box.bottom + 12
+          ) {
+            table = tableRef.current
+          }
+        }
+        if (table) {
+          if (table !== tableRef.current) {
+            pinTableRef.current = table
+            tableRef.current = table
+            setInTable(true)
+            scheduleSyncTableBar()
+          }
+        } else if (!selectionInTable && tableRef.current) {
+          pinTableRef.current = null
+          tableRef.current = null
+          setInTable(false)
+          setTableBar(null)
+          setRowGrips([])
+          setColGrips([])
+        }
+
+        if (!table) {
+          setNearRow((value) => (value == null ? value : null))
+          setNearCol((value) => (value == null ? value : null))
+          return
+        }
+
+        const box = table.getBoundingClientRect()
+        const rows = Array.from(table.rows)
+        let row: number | null = null
+        let col: number | null = null
+        for (let index = 0; index < rows.length; index += 1) {
+          const rect = rows[index].getBoundingClientRect()
+          if (
+            event.clientY >= rect.top - 4 &&
+            event.clientY <= rect.bottom + 4 &&
+            event.clientX >= rect.left - 32 &&
+            event.clientX <= rect.right + 12
+          ) {
+            row = index
+            break
+          }
+        }
+        const cells = Array.from(rows[0]?.cells ?? [])
+        for (let index = 0; index < cells.length; index += 1) {
+          const rect = cells[index].getBoundingClientRect()
+          if (event.clientX >= rect.left && event.clientX <= rect.right) {
+            col = index
+            break
+          }
+        }
+        // 左上角归整表六点；上沿带出列抓手，其余位置出行抓手
+        const inCorner = event.clientY < box.top && event.clientX < box.left
+        const inTopBand = event.clientY >= box.top - 16 && event.clientY <= box.top + 8
+        const nextRow = inTopBand || inCorner ? null : row
+        const nextCol = inTopBand && !inCorner ? col : null
+        setNearRow((value) => (value === nextRow ? value : nextRow))
+        setNearCol((value) => (value === nextCol ? value : nextCol))
+      }}
+      onPointerLeave={() => {
+        if (dragRef.current) return
+        setNearRow(null)
+        setNearCol(null)
+        const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+        if (view && isInTable(view.state)) return
+        if (!tableRef.current) return
+        pinTableRef.current = null
+        tableRef.current = null
+        setInTable(false)
+        setTableBar(null)
+        setRowGrips([])
+        setColGrips([])
+      }}
+    >
+      {tableBar ? (
+        <div
+          className={`weft-table-bar ${tableMenu || gridMenu ? 'is-open' : ''}`}
+          style={{ left: tableBar.left, top: tableBar.top }}
+          onMouseDown={(event) => event.preventDefault()}
+        >
+          <div className="weft-table-bar__group">
+            <button
+              className="weft-table-bar__btn"
+              title="表格大小"
+              aria-label="表格大小"
+              onClick={openGridMenu}
+            >
+              <TableIcon name="table-grid" />
+            </button>
+            {tableActions.map((action) => (
+              <button
+                key={action.icon}
+                className="weft-table-bar__btn"
+                title={action.label}
+                aria-label={action.label}
+                onClick={action.run}
+              >
+                <TableIcon name={action.icon} />
+              </button>
+            ))}
+          </div>
+          <div className="weft-table-bar__group">
+            <button
+              className="weft-table-bar__btn"
+              title="表格操作"
+              aria-label="表格操作"
+              onClick={() => {
+                setTableMenu((open) => !open)
+                setGridMenu(false)
+              }}
+            >
+              <TableIcon name="more" />
+            </button>
+          </div>
+          {gridMenu ? (
+            <div
+              className={`weft-table-bar__grid ${menuDown ? 'is-down' : ''} ${
+                gridRight ? 'is-right' : ''
+              }`}
+              onMouseLeave={() =>
+                setGridHover(
+                  tableSize
+                    ? {
+                        rows: Math.min(tableSize.rows, 10),
+                        cols: Math.min(tableSize.cols, 10),
+                      }
+                    : null
+                )
+              }
+            >
+              {Array.from({ length: 100 }).map((_, index) => {
+                const rows = Math.floor(index / 10) + 1
+                const cols = (index % 10) + 1
+                const cur = tableSize
+                const hover = gridHover ?? cur
+                const inCurrent = cur ? rows <= cur.rows && cols <= cur.cols : false
+                const inHover = hover ? rows <= hover.rows && cols <= hover.cols : false
+                const shrink =
+                  !!cur &&
+                  !!hover &&
+                  inCurrent &&
+                  !inHover &&
+                  (hover.rows < cur.rows || hover.cols < cur.cols)
+                const grow = inHover && !!cur && (rows > cur.rows || cols > cur.cols)
+                const keep = inHover && inCurrent
+                const cellClass = [
+                  inCurrent && !hover ? 'is-base' : '',
+                  keep ? 'is-keep' : '',
+                  grow ? 'is-grow' : '',
+                  shrink ? 'is-shrink' : '',
+                  inHover && !cur ? 'is-hover' : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ')
+                return (
+                  <button
+                    key={index}
+                    className={cellClass}
+                    aria-label={`${rows} 行 ${cols} 列`}
+                    onMouseEnter={() => setGridHover({ rows, cols })}
+                    onClick={() => applyGridSize(rows, cols)}
+                  />
+                )
+              })}
+              <span className="weft-table-bar__grid-caption">
+                {tableSize ? (
+                  <>
+                    <span className="weft-table-bar__grid-meta is-current">
+                      当前{' '}
+                      <em>
+                        {tableSize.rows}×{tableSize.cols}
+                      </em>
+                    </span>
+                    {gridHover ? (
+                      <span
+                        className={`weft-table-bar__grid-meta is-next${
+                          gridHover.rows === tableSize.rows && gridHover.cols === tableSize.cols
+                            ? ' is-unchanged'
+                            : ''
+                        }`}
+                      >
+                        改为{' '}
+                        <em>
+                          {gridHover.rows}×{gridHover.cols}
+                        </em>
+                      </span>
+                    ) : null}
+                  </>
+                ) : (
+                  '表格大小'
+                )}
+              </span>
+              {tableSize ? (
+                <span className="weft-table-bar__grid-legend">
+                  灰·已有　青·保留　亮青·新增　红·将删
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+          {tableMenu ? (
+            <div className={`weft-table-bar__menu is-right ${menuDown ? 'is-down' : ''}`}>
+              {tableMenuActions.map((action) => (
+                <button
+                  key={action.label}
+                  onClick={() => {
+                    setTableMenu(false)
+                    runTableCommand(action.run)
+                  }}
+                >
+                  {action.label}
+                </button>
+              ))}
+              <hr />
+              <button
+                className="is-danger"
+                onClick={() => {
+                  setTableMenu(false)
+                  runTableCommand(deleteTable)
+                }}
+              >
+                删除表格
+              </button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      {dropLine ? (
+        <div className="weft-drop" style={{ left: dropLine.x, top: dropLine.y, width: dropLine.w, height: dropLine.h }} />
+      ) : null}
+      {tableBar
+        ? rowGrips.map((grip) => {
+            const dragging = dragPoint != null && dragRef.current?.kind === 'row' && dragRef.current.from === grip.index
+            const on = nearRow === grip.index || dragging
+            return (
+              <button
+                key={`row-${grip.index}`}
+                className={`weft-grip is-row ${on ? 'is-on' : ''} ${dragging ? 'is-dragging' : ''} ${
+                  dropIndex === grip.index && dragRef.current?.kind === 'row' ? 'is-target' : ''
+                }`}
+                style={{ left: dragging && dragPoint ? dragPoint.x : grip.x, top: dragging && dragPoint ? dragPoint.y : grip.y }}
+                title="拖动这一行"
+                aria-label="拖动这一行"
+                onPointerDown={(event) => onGripDown('row', grip.index, event)}
+              />
+            )
+          })
+        : null}
+      {tableBar
+        ? colGrips.map((grip) => {
+            const dragging = dragPoint != null && dragRef.current?.kind === 'col' && dragRef.current.from === grip.index
+            const on = nearCol === grip.index || dragging
+            return (
+              <button
+                key={`col-${grip.index}`}
+                className={`weft-grip is-col ${on ? 'is-on' : ''} ${dragging ? 'is-dragging' : ''} ${
+                  dropIndex === grip.index && dragRef.current?.kind === 'col' ? 'is-target' : ''
+                }`}
+                style={{ left: dragging && dragPoint ? dragPoint.x : grip.x, top: dragging && dragPoint ? dragPoint.y : grip.y }}
+                title="拖动这一列"
+                aria-label="拖动这一列"
+                onPointerDown={(event) => onGripDown('col', grip.index, event)}
+              />
+            )
+          })
+        : null}
+      {editorMenu ? (
+        <EditorMenu
+          x={editorMenu.x}
+          y={editorMenu.y}
+          active={editorMenu.active}
+          mode={editorMenu.mode}
+          onClose={() => {
+            setEditorMenu(null)
+            menuCmRef.current = null
+          }}
+          onAction={runEditorAction}
+        />
+      ) : null}
+      {blockMenu ? (
+        <ContextMenu
+          x={blockMenu.x}
+          y={blockMenu.y}
+          onClose={() => setBlockMenu(null)}
+          items={[
+            {
+              label: '在上方插入块',
+              icon: 'plus',
+              onClick: () => runBlockMenuAction('insert-before', blockMenu.pos),
+            },
+            {
+              label: '在下方插入块',
+              icon: 'plus',
+              onClick: () => runBlockMenuAction('insert-after', blockMenu.pos),
+            },
+            {
+              label: '复制此块',
+              icon: 'copy',
+              onClick: () => runBlockMenuAction('duplicate', blockMenu.pos),
+            },
+            {
+              label: '剪切此块',
+              icon: 'edit',
+              onClick: () => runBlockMenuAction('cut', blockMenu.pos),
+            },
+            {
+              label: '删除此块',
+              icon: 'trash',
+              danger: true,
+              onClick: () => runBlockMenuAction('delete', blockMenu.pos),
+            },
+          ]}
+        />
+      ) : null}
+      <div className={`editor-page ${editable ? 'weft-editing' : 'is-reading'}`}>
+        <div className="weft-milkdown" ref={hostRef} />
+        {ready ? null : <div className="editor-loading">正在准备编辑器…</div>}
+      </div>
+    </div>
+  )
+}

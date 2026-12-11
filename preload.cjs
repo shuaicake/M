@@ -1,0 +1,203 @@
+'use strict'
+
+const { contextBridge, ipcRenderer } = require('electron')
+
+const invoke = (channel, ...args) => ipcRenderer.invoke(channel, ...args)
+
+contextBridge.exposeInMainWorld('weft', {
+  isElectron: true,
+  platform: process.platform,
+  window: {
+    minimize: () => invoke('window:minimize'),
+    maximize: () => invoke('window:maximize'),
+    close: () => invoke('window:close'),
+    isMaximized: () => invoke('window:isMaximized'),
+    openNew: () => invoke('window:new'),
+    onMaximized: (cb) => {
+      const handler = (_e, value) => cb(value)
+      ipcRenderer.on('window:maximized', handler)
+      return () => ipcRenderer.removeListener('window:maximized', handler)
+    },
+  },
+  app: {
+    info: () => invoke('app:info'),
+    nativeTheme: () => invoke('native:theme'),
+    openExternal: (url) => invoke('shell:openExternal', url),
+    defaultApps: () => invoke('app:defaultApps'),
+    takeOpenFile: () => invoke('app:takeOpenFile'),
+    onOpenFile: (cb) => {
+      const handler = (_e, file) => cb(file)
+      ipcRenderer.on('app:open-file', handler)
+      return () => ipcRenderer.removeListener('app:open-file', handler)
+    },
+    openFolderInNewWindow: (folder) => invoke('app:open-folder-new-window', folder),
+    onOpenFolder: (cb) => {
+      const handler = (_e, folder) => cb(folder)
+      ipcRenderer.on('app:open-folder', handler)
+      return () => ipcRenderer.removeListener('app:open-folder', handler)
+    },
+  },
+  settings: {
+    get: () => invoke('settings:get'),
+    set: (patch) => invoke('settings:set', patch),
+  },
+  clipboard: {
+    readText: () => invoke('clipboard:readText'),
+  },
+  editor: {
+    onAction: (cb) => {
+      const handler = (_e, payload) => cb(payload)
+      ipcRenderer.on('editor:action', handler)
+      return () => ipcRenderer.removeListener('editor:action', handler)
+    },
+    claimContextMenu: () => ipcRenderer.sendSync('editor:context-flag'),
+    role: (name) => invoke('editor:role', name),
+  },
+  dialog: {
+    openFolderMode: () => invoke('dialog:open-folder-mode'),
+    openFolder: () => invoke('dialog:openFolder'),
+    openFile: () => invoke('dialog:openFile'),
+    saveAs: (options) => invoke('dialog:saveAs', options),
+    pickDir: () => invoke('dialog:pickDir'),
+  },
+  fs: {
+    readTree: (root, maxDepth, remember) => invoke('fs:readTree', root, maxDepth, remember),
+    readFile: (file) => invoke('fs:readFile', file),
+    writeFile: (file, content) => invoke('fs:writeFile', file, content),
+    createFile: (file, content) => invoke('fs:createFile', file, content),
+    createFolder: (dir) => invoke('fs:createFolder', dir),
+    rename: (from, to) => invoke('fs:rename', from, to),
+    remove: (target) => invoke('fs:remove', target),
+    exists: (target) => invoke('fs:exists', target),
+    stat: (target) => invoke('fs:stat', target),
+    showInFolder: (target) => invoke('fs:showInFolder', target),
+    openPath: (target) => invoke('fs:openPath', target),
+    saveImage: (docPath, dataUrl, name) => invoke('fs:saveImage', docPath, dataUrl, name),
+    readBase64: (target) => invoke('fs:readBase64', target),
+    search: (root, query) => invoke('fs:search', root, query),
+    watch: (root) => invoke('fs:watch', root),
+    onChanged: (cb) => {
+      const handler = (_e, payload) => cb(payload)
+      ipcRenderer.on('fs:changed', handler)
+      return () => ipcRenderer.removeListener('fs:changed', handler)
+    },
+  },
+  export: {
+    pdf: (html, filePath) => invoke('export:pdf', html, filePath),
+    pdfWindow: (filePath) => invoke('export:pdfWindow', filePath),
+    writeText: (filePath, content) => invoke('export:writeText', filePath, content),
+    writeBase64: (filePath, base64) => invoke('export:writeBase64', filePath, base64),
+  },
+  capture: {
+    start: () => invoke('capture:start'),
+    peek: () => invoke('capture:peek'),
+    unpeek: () => invoke('capture:unpeek'),
+    refresh: () => invoke('capture:refresh'),
+    session: () => invoke('capture:session'),
+    ready: () => invoke('capture:ready'),
+    close: () => invoke('capture:close'),
+    save: (payload) => invoke('capture:save', payload),
+    saveAs: (dataUrl) => invoke('capture:saveAs', dataUrl),
+    copy: (dataUrl) => invoke('capture:copy', dataUrl),
+    copyText: (text) => invoke('capture:copyText', text),
+    pin: (dataUrl, bounds) => invoke('capture:pin', dataUrl, bounds),
+    ocr: (dataUrl) => invoke('capture:ocr', dataUrl),
+    ocrDetail: (dataUrl) => invoke('capture:ocrDetail', dataUrl),
+    prepareCopy: (dataUrl) => invoke('capture:prepareCopy', dataUrl),
+    paste: () => invoke('capture:paste'),
+    element: (point) => invoke('capture:element', point),
+    regions: () => invoke('capture:regions'),
+    rememberRegion: (rect) => invoke('capture:regions:add', rect),
+    scrollLive: (on) => invoke('capture:scroll:live', !!on),
+    recordStart: (payload) => invoke('capture:record:start', payload),
+    recordInfo: () => invoke('capture:record:info'),
+    recordPass: (pass) => ipcRenderer.send('capture:record:pass', !!pass),
+    recordAudio: (on) => invoke('capture:record:audio', !!on),
+    recordSave: (payload) => invoke('capture:record:save', payload),
+    recordClose: () => invoke('capture:record:close'),
+    recordDemoStart: (options) => invoke('capture:record:demo:start', options),
+    recordDemoStop: () => invoke('capture:record:demo:stop'),
+    onRecordDemo: (cb) => {
+      const handler = (_e, payload) => cb(payload)
+      ipcRenderer.on('record:demo', handler)
+      return () => ipcRenderer.removeListener('record:demo', handler)
+    },
+    setContext: (payload) => invoke('capture:context', payload),
+    insertText: (text) => invoke('capture:insertText', text),
+    scrollStart: (bounds) => invoke('capture:scroll:start', bounds),
+    scrollReady: () => invoke('capture:scroll:ready'),
+    scrollPause: () => invoke('capture:scroll:pause'),
+    scrollResume: () => invoke('capture:scroll:resume'),
+    scrollCancel: () => invoke('capture:scroll:cancel'),
+    scrollDone: (dataUrl, options) => invoke('capture:scroll:done', dataUrl, options),
+    scrollMove: (bounds) => invoke('capture:scroll:move', bounds),
+    scrollAuto: (on) => invoke('capture:scroll:auto', on),
+    scrollStep: () => invoke('capture:scroll:step'),
+    scrollAxis: (axis) => invoke('capture:scroll:axis', axis),
+    editImage: (dataUrl, bounds) => invoke('capture:edit', dataUrl, bounds),
+    takeEdit: () => invoke('capture:edit:take'),
+    setScrollInteractive: (on) => ipcRenderer.send('capture:scroll:interactive', !!on),
+    setScrollKeys: (on) => invoke('capture:scroll:keys', !!on),
+    onScrollFrame: (cb) => {
+      const handler = (_e, frame) => cb(frame)
+      ipcRenderer.on('capture:scroll:frame', handler)
+      return () => ipcRenderer.removeListener('capture:scroll:frame', handler)
+    },
+    onScrollMeta: (cb) => {
+      const handler = (_e, meta) => cb(meta)
+      ipcRenderer.on('capture:scroll:meta', handler)
+      return () => ipcRenderer.removeListener('capture:scroll:meta', handler)
+    },
+    onScrollFlags: (cb) => {
+      const handler = (_e, flags) => cb(flags)
+      ipcRenderer.on('capture:scroll:flags', handler)
+      return () => ipcRenderer.removeListener('capture:scroll:flags', handler)
+    },
+    onScrollCrop: (cb) => {
+      const handler = (_e, which) => cb(which)
+      ipcRenderer.on('capture:scroll:crop', handler)
+      return () => ipcRenderer.removeListener('capture:scroll:crop', handler)
+    },
+    onScrollCmd: (cb) => {
+      const handler = (_e, cmd) => cb(cmd)
+      ipcRenderer.on('capture:scroll:cmd', handler)
+      return () => ipcRenderer.removeListener('capture:scroll:cmd', handler)
+    },
+    history: () => invoke('capture:history'),
+    historyCopy: (id) => invoke('capture:history:copy', id),
+    historyPin: (id) => invoke('capture:history:pin', id),
+    historySave: (id) => invoke('capture:history:save', id),
+    historyRemove: (id) => invoke('capture:history:remove', id),
+    pinGet: (id) => invoke('pin:get', id),
+    pinMenu: (id) => invoke('pin:menu', id),
+    pinClose: (id) => invoke('pin:close', id),
+    pinSetImage: (id, dataUrl, w, h) => invoke('pin:setImage', id, dataUrl, w, h),
+    pinMove: (id, x, y) => invoke('pin:move', id, x, y),
+    pinZoom: (id, factor) => invoke('pin:zoom', id, factor),
+    onPinAction: (cb) => {
+      const handler = (_e, payload) => cb(payload)
+      ipcRenderer.on('pin:action', handler)
+      return () => ipcRenderer.removeListener('pin:action', handler)
+    },
+    onPinInit: (cb) => {
+      const handler = (_e, payload) => cb(payload)
+      ipcRenderer.on('pin:init', handler)
+      return () => ipcRenderer.removeListener('pin:init', handler)
+    },
+    onToast: (cb) => {
+      const handler = (_e, payload) => cb(payload)
+      ipcRenderer.on('weft:toast', handler)
+      return () => ipcRenderer.removeListener('weft:toast', handler)
+    },
+    onInsertImage: (cb) => {
+      const handler = (_e, payload) => cb(payload)
+      ipcRenderer.on('weft:insert-image', handler)
+      return () => ipcRenderer.removeListener('weft:insert-image', handler)
+    },
+    onInsertText: (cb) => {
+      const handler = (_e, payload) => cb(payload)
+      ipcRenderer.on('weft:insert-text', handler)
+      return () => ipcRenderer.removeListener('weft:insert-text', handler)
+    },
+  },
+})

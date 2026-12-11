@@ -1,0 +1,1008 @@
+'use strict'
+
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, nativeTheme, clipboard, Tray, nativeImage } = require('electron')
+const path = require('node:path')
+const fs = require('node:fs')
+const fsp = require('node:fs/promises')
+const os = require('node:os')
+const { execFile } = require('node:child_process')
+/** 截图模块很大，延到首次使用再载入主进程，缩短冷启动 */
+let captureModule
+function capture() {
+  captureModule ??= require('./capture.cjs')
+  return captureModule
+}
+
+const isDev = process.env.WEFT_DEV === '1'
+const DEV_URL = 'http://localhost:5173'
+
+/** @type {BrowserWindow | null} */
+let mainWindow = null
+let lastFocused = null
+/** 额外窗口（新窗口打开的项目）；主窗口仍然是 mainWindow */
+const extraWindows = new Set()
+/** 每个窗口自己的目录监听（fs:watch），按 webContents.id 存 */
+const watchers = new Map()
+
+function activeWindow() {
+  const focused = BrowserWindow.getFocusedWindow()
+  if (focused && !focused.isDestroyed()) return focused
+  if (lastFocused && !lastFocused.isDestroyed()) return lastFocused
+  if (mainWindow && !mainWindow.isDestroyed()) return mainWindow
+  return null
+}
+/** @type {Tray | null} */
+let tray = null
+let quitting = false
+/** @type {import('node:fs').FSWatcher | null} */
+let watchTimer = null
+let launchFile = null
+
+const SILENT_START_FLAG = '--silent-start'
+
+function isSilentStartLaunch() {
+  return process.argv.includes(SILENT_START_FLAG)
+}
+
+async function consumeInstallBootstrap() {
+  try {
+    const dir = app.getPath('userData')
+    const file = path.join(dir, 'install-bootstrap.ini')
+    if (!fs.existsSync(file)) return null
+    const text = await fsp.readFile(file, 'utf8')
+    await fsp.unlink(file).catch(() => {})
+    const map = {}
+    for (const line of text.split(/\r?\n/)) {
+      const trimmed = line.trim()
+      if (!trimmed || trimmed.startsWith('#') || !trimmed.includes('=')) continue
+      const idx = trimmed.indexOf('=')
+      map[trimmed.slice(0, idx).trim()] = trimmed.slice(idx + 1).trim()
+    }
+    const patch = {}
+    if (map.launchAtLogin === '1' || map.launchAtLogin === '0') {
+      patch.launchAtLogin = map.launchAtLogin === '1'
+    }
+    if (map.silentStart === '1' || map.silentStart === '0') {
+      patch.silentStart = map.silentStart === '1'
+    }
+    return Object.keys(patch).length ? patch : null
+  } catch (error) {
+    console.warn('[m] install-bootstrap', error)
+    return null
+  }
+}
+
+async function applyLaunchSettings(settings) {
+  if (process.platform !== 'win32' && process.platform !== 'darwin') return settings
+  const enabled = !!settings.launchAtLogin
+  const silent = enabled && !!settings.silentStart
+  try {
+    app.setLoginItemSettings({
+      openAtLogin: enabled,
+      openAsHidden: silent,
+      path: process.execPath,
+      args: silent ? [SILENT_START_FLAG] : [],
+    })
+  } catch (error) {
+    console.warn('[m] setLoginItemSettings failed', error)
+  }
+  return settings
+}
+
+function fileFromArgs(argv) {
+  for (const arg of argv.slice(1)) {
+    if (!arg || arg.startsWith('-') || arg === '.') continue
+    if (/\.(md|markdown|mdown|mkd|mdx|txt)$/i.test(arg)) return path.resolve(arg)
+  }
+  return null
+}
+
+launchFile = fileFromArgs(process.argv)
+
+/** 正文右键由页面自己画菜单，系统菜单让开这一下。 */
+let skipEditorMenu = false
+ipcMain.on('editor:context-flag', (event) => {
+  skipEditorMenu = true
+  event.returnValue = 1
+  setTimeout(() => {
+    skipEditorMenu = false
+  }, 500)
+})
+
+const IGNORED_DIRS = new Set([
+  'node_modules', '.git', '.svn', '.hg', '.idea', '.vscode',
+  'dist', 'out', 'build', '.next', '.cache', '__pycache__',
+  '.obsidian', '.trash', '.DS_Store',
+])
+
+const MD_EXT = new Set(['.md', '.markdown', '.mdown', '.mkd', '.txt', '.mdx'])
+
+/** 与 src/lib/file-kinds.ts 保持一致：代码 / 纯文本文件也允许出现在树和搜索结果里 */
+const CODE_EXT = new Set([
+  '.sql', '.sh', '.bash', '.zsh', '.ps1', '.bat', '.cmd',
+  '.java', '.kt', '.kts', '.groovy', '.gradle', '.properties',
+  '.xml', '.yml', '.yaml', '.json', '.toml', '.ini', '.conf',
+  '.py', '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.vue', '.html', '.htm',
+  '.css', '.scss', '.less',
+  '.go', '.rs', '.c', '.h', '.cc', '.cpp', '.hpp', '.hh', '.cs', '.php', '.rb', '.lua',
+  '.log', '.csv', '.env',
+])
+
+const OPENABLE_EXT = new Set([...MD_EXT, ...CODE_EXT])
+
+function isOpenableFile(fileName) {
+  if (CODE_EXT.has(path.extname(fileName).toLowerCase()) || MD_EXT.has(path.extname(fileName).toLowerCase())) {
+    return true
+  }
+  return /^dockerfile(\.[\w-]+)?$/i.test(fileName)
+}
+
+const settingsPath = () => path.join(app.getPath('userData'), 'settings.json')
+
+const defaultSettings = {
+  theme: 'system',
+  lastFolder: null,
+  recentFolders: [],
+  recentFiles: [],
+  sidebarOpen: true,
+  sidebarWidth: 268,
+  sidebarTab: 'files',
+  editorMode: 'wysiwyg',
+  focusMode: false,
+  fontSize: 17,
+  imageDirMode: 'assets',
+  customImageDir: null,
+  imagePathMode: 'relative',
+  windowBounds: null,
+  openFolderMode: 'ask',
+  captureShortcut: 'CommandOrControl+Alt+X',
+  captureHistoryLimit: 20,
+  capturePaste: true,
+  captureHdpi: true,
+  captureSounds: true,
+  captureToolMore: [],
+  captureDecor: {
+    shadow: false,
+    shadowColor: '#f3f0e8',
+    border: false,
+    borderColor: '#ffffff',
+    strength: 13,
+    remember: false,
+  },
+  welcomed: false,
+  launchAtLogin: false,
+  silentStart: false,
+  recordMode: 'normal',
+  recordFps: 30,
+  recordClickHighlight: false,
+  recordKeyEcho: false,
+}
+
+async function readSettings() {
+  try {
+    const raw = await fsp.readFile(settingsPath(), 'utf8')
+    return { ...defaultSettings, ...JSON.parse(raw) }
+  } catch {
+    return { ...defaultSettings }
+  }
+}
+
+async function patchSettings(patch) {
+  const current = await readSettings()
+  const next = { ...current, ...patch }
+  try {
+    await fsp.mkdir(path.dirname(settingsPath()), { recursive: true })
+    const tmp = `${settingsPath()}.tmp`
+    await fsp.writeFile(tmp, JSON.stringify(next, null, 2), 'utf8')
+    await fsp.rename(tmp, settingsPath())
+  } catch (err) {
+    console.error('[weft] failed to persist settings', err)
+  }
+  return next
+}
+
+/** 把 dataURL 图片写入文档图片目录，返回可直接写进 Markdown 的地址 */
+async function persistImage(docPath, dataUrl, suggestedName) {
+  const buffer = Buffer.from(String(dataUrl).replace(/^data:[^;]+;base64,/, ''), 'base64')
+  const settings = await readSettings()
+  const docDir = docPath ? path.dirname(guardPath(docPath)) : app.getPath('pictures')
+  const mode = settings.imageDirMode || 'assets'
+  let targetDir = docDir
+  if (mode === 'assets') targetDir = path.join(docDir, 'assets')
+  if (mode === 'custom' && settings.customImageDir) targetDir = settings.customImageDir
+  await fsp.mkdir(targetDir, { recursive: true })
+  const ext = (String(dataUrl).match(/^data:image\/([a-z0-9+]+)/i)?.[1] || 'png').replace('jpeg', 'jpg')
+  const safe = (suggestedName || 'image').replace(/[^\w\u4e00-\u9fa5.-]+/g, '-').slice(0, 40)
+  const fileName = `${Date.now()}-${safe}.${ext}`
+  const target = path.join(targetDir, fileName)
+  await fsp.writeFile(target, buffer)
+  if (settings.imagePathMode === 'absolute') return target.split(path.sep).join('/')
+  return path.relative(docDir, target).split(path.sep).join('/')
+}
+
+async function readTree(dir, depth = 0, maxDepth = 2) {
+  const name = path.basename(dir)
+  const node = { name, path: dir, type: 'dir', children: [] }
+  if (depth >= maxDepth) {
+    node.shallow = true
+    return node
+  }
+  let entries
+  try {
+    entries = await fsp.readdir(dir, { withFileTypes: true })
+  } catch {
+    return node
+  }
+  const filtered = entries.filter((entry) => {
+    if (entry.name.startsWith('.') && entry.name !== '.weft') return false
+    if (entry.isDirectory() && IGNORED_DIRS.has(entry.name)) return false
+    return true
+  })
+  filtered.sort((a, b) => {
+    if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1
+    return a.name.localeCompare(b.name, 'zh-CN', { numeric: true })
+  })
+
+  node.children = (
+    await Promise.all(
+      filtered.map(async (entry) => {
+        const full = path.join(dir, entry.name)
+        if (entry.isDirectory()) {
+          if (depth + 1 >= maxDepth) {
+            return { name: entry.name, path: full, type: 'dir', children: [], shallow: true }
+          }
+          return readTree(full, depth + 1, maxDepth)
+        }
+        if (!entry.isFile()) return null
+        const ext = path.extname(entry.name).toLowerCase()
+        return {
+          name: entry.name,
+          path: full,
+          type: 'file',
+          ext,
+          openable: OPENABLE_EXT.has(ext) || isOpenableFile(entry.name),
+          mtime: 0,
+        }
+      })
+    )
+  ).filter(Boolean)
+  return node
+}
+
+async function walkFiles(root, limit = 4000) {
+  const out = []
+  const stack = [root]
+  while (stack.length && out.length < limit) {
+    const dir = stack.pop()
+    let entries
+    try {
+      entries = await fsp.readdir(dir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue
+      if (entry.isDirectory()) {
+        if (!IGNORED_DIRS.has(entry.name)) stack.push(path.join(dir, entry.name))
+      } else if (entry.isFile() && (OPENABLE_EXT.has(path.extname(entry.name).toLowerCase()) || isOpenableFile(entry.name))) {
+        out.push(path.join(dir, entry.name))
+      }
+    }
+  }
+  return out
+}
+
+function debounceBroadcast(channel, payload, wait = 180) {
+  clearTimeout(watchTimer)
+  watchTimer = setTimeout(() => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) win.webContents.send(channel, payload)
+    }
+  }, wait)
+}
+
+function showMain() {
+  const win = activeWindow()
+  if (!win) {
+    void createWindow()
+    return
+  }
+  if (win.isMinimized()) win.restore()
+  win.show()
+  win.focus()
+}
+
+function createTray() {
+  if (tray) return
+  const ico = path.join(__dirname, 'build', 'icon.ico')
+  const png = path.join(__dirname, 'build', 'icon.png')
+  const file = fs.existsSync(ico) ? ico : png
+  let image = nativeImage.createFromPath(file)
+  if (!image.isEmpty()) image = image.resize({ width: 16, height: 16 })
+  tray = new Tray(image)
+  tray.setToolTip('M')
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: '打开 M', click: () => showMain() },
+      { label: '新建窗口', click: () => void createWindow({ secondary: true }) },
+      { label: '截图', click: () => void capture().startCapture() },
+      { type: 'separator' },
+      {
+        label: '退出',
+        click: () => {
+          quitting = true
+          app.quit()
+        },
+      },
+    ])
+  )
+  tray.on('click', () => showMain())
+}
+
+async function createWindow(options = {}) {
+  const secondary = Boolean(options.secondary)
+  const startHidden = !secondary && isSilentStartLaunch()
+  const settingsPromise = readSettings()
+  const win = new BrowserWindow({
+    width: secondary ? 1180 : 1320,
+    height: secondary ? 780 : 860,
+    minWidth: 880,
+    minHeight: 560,
+    frame: false,
+    // 立刻按背景色显示：窗口等 ready-to-show 才出现的话，渲染端装载这段时间里桌面没有任何反馈
+    show: !startHidden,
+    backgroundColor: '#0F0F0E',
+    title: 'M',
+    icon: path.join(__dirname, 'build', 'icon.png'),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      spellcheck: false,
+    },
+  })
+  if (secondary) extraWindows.add(win)
+  else mainWindow = win
+  lastFocused = win
+
+  win.once('ready-to-show', () => {
+    if (isDev) win.webContents.openDevTools({ mode: 'detach' })
+  })
+
+  win.on('focus', () => {
+    lastFocused = win
+  })
+
+  win.on('close', (event) => {
+    if (quitting) return
+    // 只有主窗口缩到托盘；新开出来的窗口直接关闭
+    if (secondary) return
+    event.preventDefault()
+    win.hide()
+  })
+
+  const loading = isDev
+    ? win.loadURL(DEV_URL)
+    : win.loadFile(path.join(__dirname, 'dist', 'index.html'))
+
+  if (!secondary) {
+    const settings = await settingsPromise
+    const bounds = settings.windowBounds || {}
+    if (!win.isDestroyed() && Number.isInteger(bounds.width) && Number.isInteger(bounds.height)) {
+      const next = {
+        width: Math.max(980, bounds.width),
+        height: Math.max(640, bounds.height),
+      }
+      if (Number.isInteger(bounds.x)) next.x = bounds.x
+      if (Number.isInteger(bounds.y)) next.y = bounds.y
+      win.setBounds(next)
+    }
+  } else {
+    const b = win.getBounds()
+    const offset = 36 * extraWindows.size
+    win.setPosition(b.x + offset, b.y + offset)
+  }
+  await loading
+
+  if (options.openFolder) {
+    win.webContents.send('app:open-folder', options.openFolder)
+  }
+
+  if (!secondary) {
+    const persistBounds = async () => {
+      if (win.isDestroyed()) return
+      if (win.isMaximized()) return
+      await patchSettings({ windowBounds: win.getBounds() })
+    }
+    let boundsTimer = null
+    win.on('resize', () => {
+      clearTimeout(boundsTimer)
+      boundsTimer = setTimeout(persistBounds, 500)
+    })
+    win.on('move', () => {
+      clearTimeout(boundsTimer)
+      boundsTimer = setTimeout(persistBounds, 500)
+    })
+  }
+
+  const sendMaximized = () => {
+    if (!win.isDestroyed()) win.webContents.send('window:maximized', win.isMaximized())
+  }
+  win.on('maximize', sendMaximized)
+  win.on('unmaximize', sendMaximized)
+
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:/i.test(url)) shell.openExternal(url)
+    return { action: 'deny' }
+  })
+
+  win.webContents.on('will-navigate', (event, url) => {
+    if (isDev && url.startsWith(DEV_URL)) return
+    event.preventDefault()
+    if (/^https?:/i.test(url)) shell.openExternal(url)
+  })
+
+  const sendEditorAction = (action, payload) => {
+    if (!win.isDestroyed()) win.webContents.send('editor:action', { action, payload })
+  }
+
+  win.webContents.on('context-menu', (_event, params) => {
+    if (skipEditorMenu) {
+      skipEditorMenu = false
+      return
+    }
+    const items = []
+    if (params.linkURL) {
+      items.push({ label: '在浏览器中打开链接', click: () => shell.openExternal(params.linkURL) })
+      items.push({ label: '复制链接地址', click: () => clipboard.writeText(params.linkURL) })
+      items.push({ type: 'separator' })
+    }
+    if (params.selectionText) {
+      items.push({ label: '复制', role: 'copy' })
+      items.push({
+        label: '复制为纯文本',
+        click: () => clipboard.writeText(params.selectionText),
+      })
+    }
+    if (params.isEditable) {
+      if (params.selectionText) {
+        items.push({ label: '剪切', role: 'cut', enabled: params.editFlags.canCut })
+      }
+      items.push({ label: '粘贴', role: 'paste', enabled: params.editFlags.canPaste })
+      items.push({
+        label: '粘贴为纯文本',
+        enabled: params.editFlags.canPaste,
+        click: () => sendEditorAction('paste-plain', clipboard.readText()),
+      })
+      items.push({ type: 'separator' })
+      items.push({ label: '加粗', click: () => sendEditorAction('bold') })
+      items.push({ label: '斜体', click: () => sendEditorAction('italic') })
+      items.push({ label: '行内代码', click: () => sendEditorAction('code') })
+      if (params.misspelledWord) {
+        items.push({ type: 'separator' })
+        items.push({
+          label: '添加到词典',
+          click: () => win.webContents.addWordToSpellCheckerDictionary(params.misspelledWord),
+        })
+      }
+      items.push({ type: 'separator' })
+      items.push({ label: '全选', role: 'selectAll' })
+    }
+    if (!items.length) return
+    Menu.buildFromTemplate(items).popup({ window: win })
+  })
+
+  win.on('closed', () => {
+    const watcher = watchers.get(win.webContents.id)
+    if (watcher) {
+      try {
+        watcher.close()
+      } catch {
+        /* 忽略 */
+      }
+      watchers.delete(win.webContents.id)
+    }
+    extraWindows.delete(win)
+    if (mainWindow === win) mainWindow = null
+    if (lastFocused === win) lastFocused = null
+  })
+  return win
+}
+
+function guardPath(target) {
+  if (typeof target !== 'string' || target.length === 0) throw new Error('Invalid path')
+  return path.resolve(target)
+}
+
+function registerIpc() {
+  ipcMain.handle('app:info', () => ({
+    version: app.getVersion(),
+    platform: process.platform,
+    electron: process.versions.electron,
+    userData: app.getPath('userData'),
+  }))
+
+  ipcMain.handle('app:takeOpenFile', () => {
+    const file = launchFile
+    launchFile = null
+    return file
+  })
+
+  ipcMain.handle('settings:get', () => readSettings())
+  ipcMain.handle('settings:set', async (_e, patch) => {
+    const next = await patchSettings(patch || {})
+    if (patch && patch.captureShortcut) capture().updateShortcut(patch.captureShortcut)
+    if (
+      patch &&
+      (Object.prototype.hasOwnProperty.call(patch, 'launchAtLogin') ||
+        Object.prototype.hasOwnProperty.call(patch, 'silentStart'))
+    ) {
+      await applyLaunchSettings(next)
+    }
+    return next
+  })
+
+  const windowOf = (event) => BrowserWindow.fromWebContents(event.sender) || activeWindow()
+  ipcMain.handle('window:minimize', (event) => windowOf(event)?.minimize())
+  ipcMain.handle('window:maximize', (event) => {
+    const win = windowOf(event)
+    if (!win) return false
+    if (win.isMaximized()) win.unmaximize()
+    else win.maximize()
+    return win.isMaximized()
+  })
+  ipcMain.handle('window:close', (event) => windowOf(event)?.close())
+  ipcMain.handle('window:isMaximized', (event) => windowOf(event)?.isMaximized() ?? false)
+  ipcMain.handle('window:new', async () => {
+    await createWindow({ secondary: true })
+    return true
+  })
+  ipcMain.handle('app:open-folder-new-window', async (_event, folder) => {
+    await createWindow({ secondary: true, openFolder: guardPath(folder) })
+    return true
+  })
+  ipcMain.handle('dialog:open-folder-mode', async (event) => {
+    const settings = await readSettings()
+    const saved = settings.openFolderMode || 'ask'
+    if (saved === 'this' || saved === 'new') return saved
+    const parent = windowOf(event)
+    const boxOptions = {
+      type: 'question',
+      title: '打开文件夹',
+      message: '在哪里打开这个文件夹？',
+      detail: '可以只在这个窗口打开，也可以新开一个窗口，两个项目并排使用。',
+      buttons: ['此窗口打开', '新窗口打开', '取消'],
+      defaultId: 0,
+      cancelId: 2,
+      checkboxLabel: '记住选择，下次不再询问',
+    }
+    const result = parent
+      ? await dialog.showMessageBox(parent, boxOptions)
+      : await dialog.showMessageBox(boxOptions)
+    if (result.response === 2) return null
+    const mode = result.response === 1 ? 'new' : 'this'
+    if (result.checkboxChecked) await patchSettings({ openFolderMode: mode })
+    return mode
+  })
+
+  // 右键菜单里的剪切 / 复制 / 粘贴走系统的编辑命令，比渲染层的 execCommand 稳
+  ipcMain.handle('editor:role', (event, role) => {
+    const wc = windowOf(event)?.webContents
+    if (!wc) return false
+    const allowed = ['cut', 'copy', 'paste', 'selectAll', 'undo', 'redo']
+    if (!allowed.includes(role)) return false
+    wc[role]()
+    return true
+  })
+
+  // 渲染层右键菜单读剪贴板：浏览器里 navigator.clipboard.readText 会被权限直接拒绝，
+  // Electron 走主进程的 clipboard 模块最稳
+  ipcMain.handle('clipboard:readText', () => clipboard.readText())
+
+  ipcMain.handle('dialog:openFolder', async (event) => {
+    const settings = await readSettings()
+    const result = await dialog.showOpenDialog(windowOf(event), {
+      title: '打开文件夹',
+      defaultPath: settings.lastFolder || app.getPath('documents'),
+      properties: ['openDirectory', 'createDirectory'],
+      buttonLabel: '打开',
+    })
+    if (result.canceled || !result.filePaths.length) return null
+    const folder = result.filePaths[0]
+    const recent = [folder, ...(settings.recentFolders || []).filter((p) => p !== folder)].slice(0, 12)
+    await patchSettings({ lastFolder: folder, recentFolders: recent })
+    return folder
+  })
+
+  ipcMain.handle('dialog:openFile', async (event) => {
+    const result = await dialog.showOpenDialog(windowOf(event), {
+      title: '打开文件',
+      properties: ['openFile', 'multiSelections'],
+      filters: [
+        { name: 'Markdown', extensions: ['md', 'markdown', 'mdx', 'mdown', 'mkd', 'txt'] },
+        { name: '所有文件', extensions: ['*'] },
+      ],
+    })
+    if (result.canceled) return []
+    return result.filePaths
+  })
+
+  ipcMain.handle('dialog:saveAs', async (event, options = {}) => {
+    const result = await dialog.showSaveDialog(windowOf(event), {
+      title: options.title || '保存',
+      defaultPath: options.defaultPath,
+      filters: options.filters || [{ name: '所有文件', extensions: ['*'] }],
+      buttonLabel: '保存',
+    })
+    if (result.canceled || !result.filePath) return null
+    return result.filePath
+  })
+
+  ipcMain.handle('fs:readTree', async (_e, root, maxDepth, remember) => {
+    const dir = guardPath(root)
+    const depthLimit =
+      Number.isFinite(maxDepth) && maxDepth > 0 ? Math.min(64, Math.round(Number(maxDepth))) : 2
+    const tree = await readTree(dir, 0, depthLimit)
+    if (remember) {
+      const settings = await readSettings()
+      const recent = [dir, ...(settings.recentFolders || []).filter((p) => p !== dir)].slice(0, 12)
+      await patchSettings({ lastFolder: dir, recentFolders: recent })
+    }
+    return tree
+  })
+
+  ipcMain.handle('fs:readFile', async (_e, file) => {
+    const target = guardPath(file)
+    const [content, stat] = await Promise.all([
+      fsp.readFile(target, 'utf8'),
+      fsp.stat(target),
+    ])
+    return { path: target, content, mtime: stat.mtimeMs }
+  })
+
+  ipcMain.handle('fs:writeFile', async (_e, file, content) => {
+    const target = guardPath(file)
+    await fsp.mkdir(path.dirname(target), { recursive: true })
+    await fsp.writeFile(target, content, 'utf8')
+    const stat = await fsp.stat(target)
+    return { path: target, mtime: stat.mtimeMs }
+  })
+
+  ipcMain.handle('fs:createFile', async (_e, file, content = '') => {
+    const target = guardPath(file)
+    await fsp.mkdir(path.dirname(target), { recursive: true })
+    try {
+      await fsp.writeFile(target, content, { encoding: 'utf8', flag: 'wx' })
+    } catch (err) {
+      if (err.code === 'EEXIST') throw new Error('同名文件已存在')
+      throw err
+    }
+    return target
+  })
+
+  ipcMain.handle('fs:createFolder', async (_e, dir) => {
+    const target = guardPath(dir)
+    await fsp.mkdir(target, { recursive: true })
+    return target
+  })
+
+  ipcMain.handle('fs:rename', async (_e, from, to) => {
+    await fsp.rename(guardPath(from), guardPath(to))
+    return guardPath(to)
+  })
+
+  ipcMain.handle('fs:remove', async (_e, target) => {
+    await shell.trashItem(guardPath(target))
+    return true
+  })
+
+  ipcMain.handle('fs:exists', async (_e, target) => {
+    try {
+      await fsp.access(guardPath(target))
+      return true
+    } catch {
+      return false
+    }
+  })
+
+  ipcMain.handle('fs:stat', async (_e, target) => {
+    const stat = await fsp.stat(guardPath(target))
+    return { size: stat.size, mtime: stat.mtimeMs, isDir: stat.isDirectory() }
+  })
+
+  ipcMain.handle('fs:showInFolder', async (_e, target) => {
+    shell.showItemInFolder(guardPath(target))
+    return true
+  })
+
+  ipcMain.handle('fs:openPath', async (_e, target) => {
+    await shell.openPath(guardPath(target))
+    return true
+  })
+
+  ipcMain.handle('fs:readBase64', async (_e, target) => {
+    const buffer = await fsp.readFile(guardPath(target))
+    return buffer.toString('base64')
+  })
+
+  ipcMain.handle('fs:saveImage', async (_e, docPath, dataUrl, suggestedName) =>
+    persistImage(docPath, dataUrl, suggestedName)
+  )
+
+  ipcMain.handle('dialog:pickDir', async (event) => {
+    const parent = BrowserWindow.fromWebContents(event.sender) || mainWindow
+    if (!parent || parent.isDestroyed()) return null
+    parent.focus()
+    parent.show()
+    let settings = {}
+    try {
+      settings = await readSettings()
+    } catch {}
+    const custom = settings.customImageDir
+    const defaultPath =
+      custom && typeof custom === 'string' && fs.existsSync(custom)
+        ? custom
+        : settings.lastFolder || app.getPath('pictures')
+    const result = await dialog.showOpenDialog(parent, {
+      title: '选择图片存放位置',
+      defaultPath,
+      properties: ['openDirectory', 'createDirectory'],
+      buttonLabel: '选择',
+    })
+    return result.canceled || !result.filePaths.length ? null : result.filePaths[0]
+  })
+
+  ipcMain.handle('fs:search', async (_e, root, query) => {
+    const keyword = String(query || '').trim()
+    if (!root || !keyword) return []
+    const files = await walkFiles(guardPath(root))
+    const lower = keyword.toLowerCase()
+    const results = []
+    for (const file of files) {
+      let content
+      try {
+        content = await fsp.readFile(file, 'utf8')
+      } catch {
+        continue
+      }
+      if (!content.toLowerCase().includes(lower)) continue
+      const lines = content.split(/\r?\n/)
+      const hits = []
+      for (let i = 0; i < lines.length; i++) {
+        const idx = lines[i].toLowerCase().indexOf(lower)
+        if (idx >= 0) {
+          hits.push({
+            line: i + 1,
+            text: lines[i].slice(Math.max(0, idx - 60), idx + 110),
+          })
+          if (hits.length >= 5) break
+        }
+      }
+      results.push({ path: file, name: path.basename(file), hits })
+      if (results.length >= 60) break
+    }
+    return results
+  })
+
+  ipcMain.handle('fs:watch', (event, root) => {
+    const key = event.sender.id
+    const existing = watchers.get(key)
+    if (existing) {
+      try {
+        existing.close()
+      } catch {
+        /* 忽略 */
+      }
+      watchers.delete(key)
+    }
+    if (!root) return false
+    try {
+      const watcher = fs.watch(guardPath(root), { recursive: true }, (_event, filename) => {
+        if (!filename) return
+        const name = String(filename)
+        if (name.includes('node_modules') || name.includes('.git')) return
+        debounceBroadcast('fs:changed', { root, name })
+      })
+      watchers.set(key, watcher)
+      return true
+    } catch (err) {
+      console.warn('[weft] watch failed', err)
+      return false
+    }
+  })
+
+  ipcMain.handle('export:pdf', async (_e, html, filePath) => {
+    const target = guardPath(filePath)
+    const win = new BrowserWindow({
+      show: false,
+      width: 920,
+      height: 1200,
+      webPreferences: { sandbox: true, javascript: false, contextIsolation: true },
+    })
+    const tmp = path.join(os.tmpdir(), `weft-export-${Date.now()}.html`)
+    try {
+      await fsp.writeFile(tmp, html, 'utf8')
+      await win.loadFile(tmp)
+      await win.webContents.executeJavaScript(`
+        new Promise((resolve) => {
+          if (document.readyState === 'complete') resolve(true)
+          else window.addEventListener('load', () => resolve(true), { once: true })
+        })
+      `)
+      await win.webContents.executeJavaScript(`
+        (async () => {
+          if (document.fonts?.ready) await document.fonts.ready
+          return true
+        })()
+      `)
+      const pdf = await win.webContents.printToPDF({
+        printBackground: true,
+        pageSize: 'A4',
+        preferCSSPageSize: true,
+        margins: { marginType: 'custom', top: 0.65, bottom: 0.65, left: 0.65, right: 0.65 },
+      })
+      await fsp.writeFile(target, pdf)
+      return target
+    } finally {
+      win.destroy()
+      fsp.unlink(tmp).catch(() => {})
+    }
+  })
+
+  ipcMain.handle('export:pdfWindow', async (_e, filePath) => {
+    const target = guardPath(filePath)
+    if (!mainWindow) throw new Error('窗口已关闭')
+    const pdf = await mainWindow.webContents.printToPDF({
+      printBackground: true,
+      pageSize: 'A4',
+      margins: { marginType: 'custom', top: 0.62, bottom: 0.62, left: 0.7, right: 0.7 },
+    })
+    await fsp.writeFile(target, pdf)
+    return target
+  })
+
+  ipcMain.handle('export:writeText', async (_e, filePath, content) => {
+    const target = guardPath(filePath)
+    await fsp.writeFile(target, content, 'utf8')
+    return target
+  })
+
+  ipcMain.handle('export:writeBase64', async (_e, filePath, base64) => {
+    const target = guardPath(filePath)
+    await fsp.writeFile(target, Buffer.from(String(base64), 'base64'))
+    return target
+  })
+
+  ipcMain.handle('shell:openExternal', async (_e, url) => {
+    if (!/^https?:/i.test(String(url))) return false
+    await shell.openExternal(url)
+    return true
+  })
+
+  ipcMain.handle('app:defaultApps', async () => {
+    if (process.platform === 'win32') {
+      await shell.openExternal('ms-settings:defaultapps')
+      return true
+    }
+    return false
+  })
+
+  ipcMain.handle('native:theme', () => nativeTheme.shouldUseDarkColors)
+}
+
+/** 从旧版本（页间、织言 Weft）的用户目录迁移配置，避免改名后设置丢失 */
+function migrateLegacyProfile() {
+  try {
+    const current = app.getPath('userData')
+    const target = path.join(current, 'settings.json')
+    if (fs.existsSync(target)) return
+    const candidates = ['页间', '织言 Weft']
+      .map((name) => path.join(path.dirname(current), name))
+      .filter((dir) => path.resolve(dir) !== path.resolve(current))
+      .map((dir) => path.join(dir, 'settings.json'))
+      .filter((file) => fs.existsSync(file))
+      .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)
+    if (!candidates.length) return
+    fs.mkdirSync(current, { recursive: true })
+    fs.copyFileSync(candidates[0], target)
+  } catch (error) {
+    console.warn('[m] 迁移旧配置失败', error)
+  }
+}
+
+/** 在用户级注册 .md 关联，让「打开方式」里能找到 M（可重复执行） */
+function registerFileAssociation() {
+  if (process.platform !== 'win32' || !app.isPackaged) return
+  const exe = process.execPath
+  const exeName = path.basename(exe)
+  // 异步执行：reg.exe 同步调用会卡住主进程，启动后那一下「顿」比注册本身更明显
+  const reg = (args) => {
+    execFile('reg.exe', args, { windowsHide: true }, () => {})
+  }
+  const progId = 'HKCU\\Software\\Classes\\M.Markdown'
+  reg(['add', progId, '/ve', '/d', 'M Markdown Document', '/f'])
+  reg(['add', `${progId}\\DefaultIcon`, '/ve', '/d', `"${exe}",0`, '/f'])
+  reg(['add', `${progId}\\shell\\open\\command`, '/ve', '/d', `"${exe}" "%1"`, '/f'])
+
+  // 「右键 → 打开方式」和 Win11 的应用列表都读这几处
+  const appKey = `HKCU\\Software\\Classes\\Applications\\${exeName}`
+  reg(['add', appKey, '/ve', '/d', 'M', '/f'])
+  reg(['add', `${appKey}\\shell\\open\\command`, '/ve', '/d', `"${exe}" "%1"`, '/f'])
+
+  for (const ext of ['.md', '.markdown']) {
+    reg(['add', `HKCU\\Software\\Classes\\${ext}\\OpenWithProgids`, '/v', 'M.Markdown', '/t', 'REG_NONE', '/d', '', '/f'])
+    reg(['add', `HKCU\\Software\\Classes\\${ext}\\OpenWithList`, '/v', exeName, '/d', '', '/f'])
+    reg(['add', `${appKey}\\SupportedTypes`, '/v', ext, '/t', 'REG_NONE', '/d', '', '/f'])
+  }
+}
+
+const gotLock = app.requestSingleInstanceLock()
+if (!gotLock) {
+  app.quit()
+} else {
+  app.on('second-instance', (_event, argv) => {
+    const file = fileFromArgs(argv)
+    if (file) {
+      launchFile = file
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('app:open-file', file)
+      }
+    }
+    showMain()
+  })
+
+  app.whenReady().then(async () => {
+    Menu.setApplicationMenu(null)
+    registerIpc()
+    // 先把窗口立起来，托盘 / 迁移 / 开机自启这些都不该挡在首屏前面
+    const windowReady = createWindow()
+    createTray()
+    migrateLegacyProfile()
+    void (async () => {
+      const bootstrap = await consumeInstallBootstrap()
+      if (bootstrap) await patchSettings(bootstrap)
+      await applyLaunchSettings(await readSettings())
+    })()
+    await windowReady
+    const captureInitOptions = {
+      getMainWindow: () => activeWindow(),
+      getSettings: readSettings,
+      patchSettings,
+      saveImage: persistImage,
+      toast: (text, kind) => {
+        const win = activeWindow()
+        if (win) win.webContents.send('weft:toast', { text, kind: kind || 'info' })
+      },
+    }
+    setTimeout(() => {
+      capture().init(captureInitOptions)
+    }, 1200)
+    setTimeout(() => registerFileAssociation(), 4000)
+
+    app.on('browser-window-focus', (_event, win) => {
+      lastFocused = win
+    })
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) void createWindow()
+      else showMain()
+    })
+  })
+
+  app.on('before-quit', () => {
+    quitting = true
+  })
+
+  app.on('window-all-closed', () => {
+    for (const watcher of watchers.values()) {
+      try {
+        watcher.close()
+      } catch {
+        /* 忽略 */
+      }
+    }
+    watchers.clear()
+    if (process.platform !== 'darwin' && quitting) app.quit()
+  })
+}
