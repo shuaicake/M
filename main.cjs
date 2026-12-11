@@ -12,6 +12,8 @@ function capture() {
   captureModule ??= require('./capture.cjs')
   return captureModule
 }
+/** 截图模块初始化前收到的「当前文档路径」，初始化后补投一次 */
+let pendingCaptureDocPath = null
 
 const isDev = process.env.WEFT_DEV === '1'
 const DEV_URL = 'http://localhost:5173'
@@ -365,6 +367,9 @@ async function createWindow(options = {}) {
   if (secondary) extraWindows.add(win)
   else mainWindow = win
   lastFocused = win
+  // 窗口销毁后 win.webContents 不能再访问（会抛 Object has been destroyed），
+  // 关闭监听器要用的 webContents id 在创建时先记下来。
+  const webContentsId = win.webContents.id
 
   win.once('ready-to-show', () => {
     if (isDev) win.webContents.openDevTools({ mode: 'detach' })
@@ -494,14 +499,14 @@ async function createWindow(options = {}) {
   })
 
   win.on('closed', () => {
-    const watcher = watchers.get(win.webContents.id)
+    const watcher = watchers.get(webContentsId)
     if (watcher) {
       try {
         watcher.close()
       } catch {
         /* 忽略 */
       }
-      watchers.delete(win.webContents.id)
+      watchers.delete(webContentsId)
     }
     extraWindows.delete(win)
     if (mainWindow === win) mainWindow = null
@@ -516,6 +521,14 @@ function guardPath(target) {
 }
 
 function registerIpc() {
+  // 截图模块要等窗口起来 1.2s 后才初始化，而界面一挂载就会上报当前文档路径。
+  // 这条通道由主进程持有：模块没就绪先存着，就绪后转发，调用方不会撞上 No handler registered。
+  ipcMain.handle('capture:context', (_e, payload = {}) => {
+    pendingCaptureDocPath = payload?.docPath || null
+    if (captureModule) captureModule.setContext(pendingCaptureDocPath)
+    return true
+  })
+
   ipcMain.handle('app:info', () => ({
     version: app.getVersion(),
     platform: process.platform,
@@ -976,7 +989,10 @@ if (!gotLock) {
       },
     }
     setTimeout(() => {
-      capture().init(captureInitOptions)
+      const mod = capture()
+      mod.init(captureInitOptions)
+      // 把初始化期间攒下的上下文补投进去
+      mod.setContext(pendingCaptureDocPath)
     }, 1200)
     setTimeout(() => registerFileAssociation(), 4000)
 

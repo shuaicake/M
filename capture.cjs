@@ -1862,11 +1862,8 @@ function registerIpc() {
 
   ipcMain.handle('capture:ocr', (_e, dataUrl) => ocrDataUrl(String(dataUrl || '')))
 
-  ipcMain.handle('capture:context', (_e, payload = {}) => {
-    state.contextDocPath = payload.docPath || null
-    return true
-  })
-
+  // capture:context 由主进程统一持有：截图模块延迟初始化，界面却一挂载就要上报，
+  // 主进程先接住再转发到这里，避免「No handler registered」把上下文丢掉。
   ipcMain.handle('capture:insertText', (_e, text) => {
     const main = deps.getMainWindow()
     if (!main || main.isDestroyed()) return false
@@ -2092,4 +2089,9 @@ function updateShortcut(accelerator) {
   return true
 }
 
-module.exports = { init, startCapture, updateShortcut, ocrDataUrl }
+/** 当前文档路径：截图落地时用它决定保存目录（$docPath/assets 之类） */
+function setContext(docPath) {
+  state.contextDocPath = docPath || null
+}
+
+module.exports = { init, startCapture, updateShortcut, ocrDataUrl, setContext }

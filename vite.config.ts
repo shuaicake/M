@@ -44,6 +44,9 @@ export default defineConfig({
     },
   },
   build: {
+    // 不为每个产物算一遍 gzip 体积：mermaid 单块 3.3MB，压缩体积统计要额外几秒，
+    // 而体积数据只在 `vite build` 的终端报表里看一眼，打包流程并不需要。
+    reportCompressedSize: false,
     modulePreload: {
       resolveDependencies: (_filename, deps) =>
         deps.filter((dep) => !/(?:^|[/\\])(?:mermaid|crepe|codemirror)-[^/\\]+\.js$/i.test(dep)),

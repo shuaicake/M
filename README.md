@@ -81,7 +81,18 @@ npm run build
 npx electron-builder --win
 ```
 
-`npm run pack` 只生成未打包的 `win-unpacked` 目录。
+`npm run pack` 只生成未打包的 `win-unpacked` 目录（约 40 秒，适合验证打包后行为，不产出安装包）。
+
+打包相关的几处提速配置（见 `package.json` 的 `build` 字段）：
+
+| 配置 | 作用 |
+| --- | --- |
+| `npmRebuild: false` | 原生模块 `uiohook-napi` 自带 N-API 预编译产物，跳过 electron-builder 的依赖重编译 |
+| `electronLanguages: ["zh-CN", "en-US"]` | 只带两个语言包，其余 50 多个 locale 不再复制进安装包 |
+| `electronDist: node_modules/electron/dist` | 复用本地 Electron，不再下载 |
+| `asar: true` + 收紧 `files` | 只打 `dist`、四个 `.cjs`、图标与 `package.json` |
+
+`npm run build` 已包含类型检查（`tsc --noEmit`），类型错误会直接中断构建。
 
 ## 常用快捷键
 
