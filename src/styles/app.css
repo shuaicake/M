@@ -582,23 +582,6 @@ textarea {
   color: var(--text-2);
 }
 
-
-}
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 ::highlight(weft-find) {
   background-color: var(--accent-soft);
   color: inherit;
