@@ -624,9 +624,10 @@ function registerIpc() {
     const result = await dialog.showOpenDialog(windowOf(event), {
       title: '打开文件',
       properties: ['openFile', 'multiSelections'],
+      // Windows 原生对话框默认选中第一个过滤项，放「所有文件」避免代码/文本文件被过滤掉选不了
       filters: [
-        { name: 'Markdown', extensions: ['md', 'markdown', 'mdx', 'mdown', 'mkd', 'txt'] },
         { name: '所有文件', extensions: ['*'] },
+        { name: 'Markdown', extensions: ['md', 'markdown', 'mdx', 'mdown', 'mkd', 'txt'] },
       ],
     })
     if (result.canceled) return []
