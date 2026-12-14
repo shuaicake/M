@@ -9,8 +9,8 @@ import { markdownLinkAt, openMarkdownLink } from '../lib/link-open'
 import { EditorMenu, type EditorAction } from './EditorMenu'
 import { diffLineHunks } from '../lib/markdown-patch'
 import { onEditorSelectionEnd, shouldPauseEditorSync } from '../lib/selection-guard'
-import { type GotoHeadingDetail } from '../lib/goto-bridge'
 import type { JumpHit } from '../lib/jump'
+import type { GotoHeadingDetail } from '../types'
 import {
   buildProseScrollMap,
   cmLinePercentFromScroll,

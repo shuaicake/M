@@ -120,11 +120,3 @@ export function createCodeFoldPlugin(path: string) {
     },
   })
 }
-
-export function setCodeCollapsedMeta(
-  tr: import('@milkdown/kit/prose/state').Transaction,
-  pos: number,
-  collapsed: boolean,
-) {
-  return tr.setMeta(codeFoldKey, { pos, collapsed })
-}

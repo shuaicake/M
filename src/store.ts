@@ -158,7 +158,7 @@ function withinPath(root: string, file: string) {
 // 否则「边输入边自动保存」会把自己写出的旧内容当成外部修改
 const selfWrites = new Map<string, string>()
 
-export function markSelfWrite(path: string, content: string) {
+function markSelfWrite(path: string, content: string) {
   selfWrites.set(normalizePath(path), content)
 }
 

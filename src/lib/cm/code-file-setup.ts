@@ -154,7 +154,7 @@ const addCursor = (dir: -1 | 1): Command => ({ state, dispatch }) => {
   return true
 }
 
-export const codeFileTheme = EditorView.theme({
+const codeFileTheme = EditorView.theme({
   '&': {
     height: '100%',
     backgroundColor: 'var(--code-bg)',
@@ -221,7 +221,7 @@ const languageSlot = new Compartment()
 
 const searchMatchMark = Decoration.mark({ class: 'cm-searchMatch' })
 
-export interface WeftSearchSpec {
+interface WeftSearchSpec {
   query: string
   replace: string
   caseSensitive: boolean
@@ -265,7 +265,7 @@ export const weftSearchField = StateField.define<WeftSearchSpec>({
   },
 })
 
-export function buildSearchRegex(spec: WeftSearchSpec): RegExp | null {
+function buildSearchRegex(spec: WeftSearchSpec): RegExp | null {
   if (!spec.query) return null
   try {
     const source = spec.regexp ? spec.query : spec.query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -275,7 +275,7 @@ export function buildSearchRegex(spec: WeftSearchSpec): RegExp | null {
   }
 }
 
-export interface WeftSearchMatch {
+interface WeftSearchMatch {
   from: number
   to: number
   captures: string[]

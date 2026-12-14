@@ -1,8 +1,7 @@
-import type { EditorView } from '@milkdown/kit/prose/view'
 import { isHistoryTransaction } from '@milkdown/kit/prose/history'
 import { Plugin, PluginKey } from '@milkdown/kit/prose/state'
 
-export const weftHistorySyncKey = new PluginKey('weft-history-sync')
+const weftHistorySyncKey = new PluginKey('weft-history-sync')
 
 /**
  * 撤销/重做后把正文 Markdown 写回 store，避免 store 仍是粘贴后内容、把撤销「顶回去」。

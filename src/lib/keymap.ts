@@ -3,7 +3,7 @@ import type { Settings } from '../types'
 
 export type KeymapPreset = 'm' | 'idea' | 'vscode'
 
-export type KeyActionId =
+type KeyActionId =
   | 'newDoc'
   | 'openFolder'
   | 'openFile'
@@ -25,7 +25,7 @@ export type KeyActionId =
   | 'zoomIn'
   | 'zoomOut'
 
-export interface KeyActionDef {
+interface KeyActionDef {
   id: KeyActionId
   label: string
   group: string
@@ -148,7 +148,7 @@ export function accelFromEvent(event: KeyboardEvent | ReactKeyboardEvent): strin
   return [...mods, key].join('+')
 }
 
-export function matchesAccel(event: KeyboardEvent | ReactKeyboardEvent, accel: string | null | undefined): boolean {
+function matchesAccel(event: KeyboardEvent | ReactKeyboardEvent, accel: string | null | undefined): boolean {
   if (!accel) return false
   const parts = accel.split('+')
   const key = parts[parts.length - 1]

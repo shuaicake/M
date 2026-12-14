@@ -2,10 +2,10 @@ import type { Heading } from '../types'
 
 const SCROLL_ANCHOR = 80
 
-export type HeadingDomPair = { heading: Heading; el: HTMLElement }
+type HeadingDomPair = { heading: Heading; el: HTMLElement }
 
 /** 与正文跳转一致：优先按大纲顺序对齐 DOM 标题 */
-export function resolveHeadingDomPairs(host: ParentNode, headings: Heading[]): HeadingDomPair[] {
+function resolveHeadingDomPairs(host: ParentNode, headings: Heading[]): HeadingDomPair[] {
   const dom = Array.from(host.querySelectorAll('h1, h2, h3, h4, h5, h6'))
   const pairs: HeadingDomPair[] = []
   for (let i = 0; i < headings.length; i++) {
@@ -21,7 +21,7 @@ export function resolveHeadingDomPairs(host: ParentNode, headings: Heading[]): H
   return pairs
 }
 
-export function activeHeadingIdFromProse(
+function activeHeadingIdFromProse(
   scroller: HTMLElement,
   pairs: HeadingDomPair[]
 ): string | null {
@@ -37,7 +37,7 @@ export function activeHeadingIdFromProse(
   return id
 }
 
-export function activeHeadingIdFromSource(
+function activeHeadingIdFromSource(
   scroller: HTMLElement,
   headings: Heading[]
 ): string | null {
@@ -62,16 +62,6 @@ export function getActiveEditorLayer(): HTMLElement | null {
   return (
     document.querySelector<HTMLElement>('.editor-layer.is-active') ??
     document.querySelector<HTMLElement>('.editor-pane.is-active .editor-pane__body')
-  )
-}
-
-export function pickActiveEditorScroller(): HTMLElement | null {
-  const layer = getActiveEditorLayer()
-  if (!layer) return null
-  return (
-    layer.querySelector<HTMLElement>('.editor-scroll') ??
-    layer.querySelector<HTMLElement>('.cm-scroller') ??
-    null
   )
 }
 

@@ -93,7 +93,6 @@ import {
 } from '../lib/selection-guard'
 import { applyScrollRatio, scrollRatioOf } from '../lib/split-scroll'
 import { holdSplitScrollSync, muteSplitScrollSync } from '../lib/split-scroll-sync'
-import { encodePayload } from '../lib/text'
 import {
   blockPositionOf,
   blockPosByIdentity,
@@ -806,7 +805,7 @@ export function WysiwygEditor({
   const [gridMenu, setGridMenu] = useState(false)
   const [gridHover, setGridHover] = useState<{ rows: number; cols: number } | null>(null)
   const [tableSize, setTableSize] = useState<{ rows: number; cols: number } | null>(null)
-  const [inTable, setInTable] = useState(false)
+  const [, setInTable] = useState(false)
   const [editorMenu, setEditorMenu] = useState<{
     x: number
     y: number
@@ -890,15 +889,6 @@ export function WysiwygEditor({
 
   // 代码块语言选择器：输入过滤，回车确认后收起，列表贴在按钮下沿、不伸出编辑区
   useEffect(() => {
-    const currentName = (picker: HTMLElement) => {
-      const button = picker.parentElement?.querySelector<HTMLButtonElement>('.language-button')
-      if (!button) return ''
-      const inline = inlineLangInput(button)
-      const draft = langDrafts.get(button)?.value
-      if (draft?.trim()) return draft.trim()
-      if (inline?.value.trim()) return inline.value.trim()
-      return readLanguageButtonLabel(button)
-    }
     /** 程序化关菜单时抑制 onPickerOpen，否则 click 会把下拉又打开 */
     const closeLanguageButton = (button: HTMLButtonElement) => {
       if (button.dataset.expanded !== 'true') return
@@ -2077,13 +2067,6 @@ export function WysiwygEditor({
         else window.setTimeout(release, 40)
       }
       finish()
-    }
-
-    const proseHasAuthority = () => {
-      if (splitAuthorityRef?.current === 'prose') return true
-      const active = document.activeElement
-      const host = hostRef.current
-      return !!(host && active && host.contains(active))
     }
 
     /** 分屏左侧连续输入时按 ~90ms 节流应用，既实时又不让整篇解析拖慢按键 */

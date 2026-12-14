@@ -16,7 +16,7 @@ export function getProseView(path: string | null | undefined): EditorView | null
   return views.get(path) ?? null
 }
 
-export interface ProseReplaceOptions extends FindOptions {
+interface ProseReplaceOptions extends FindOptions {
   /** 选区内替换（PM 位置） */
   scope?: { from: number; to: number } | null
 }

@@ -83,7 +83,7 @@ async function prepareFragment(markdown: string, docPath: string | null) {
   return container
 }
 
-export async function buildStandaloneHtml(
+async function buildStandaloneHtml(
   markdown: string,
   title: string,
   docPath: string | null
@@ -200,8 +200,4 @@ export async function copyAsHtml(markdown: string, docPath: string | null) {
       'text/plain': new Blob([toPlainText(markdown)], { type: 'text/plain' }),
     }),
   ])
-}
-
-export function renderMarkdownPreview(markdown: string) {
-  return renderMarkdown(markdown).html
 }

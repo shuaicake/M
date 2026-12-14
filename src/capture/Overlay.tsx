@@ -519,28 +519,6 @@ function Caret() {
   )
 }
 
-function FillIcon({ on }: { on: boolean }) {
-  return (
-    <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true">
-      <rect
-        x="4"
-        y="4"
-        width="16"
-        height="16"
-        rx="2.4"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.6"
-      />
-      <path
-        d="M5.4 12h13.2v5.8a1.6 1.6 0 0 1-1.6 1.6H7a1.6 1.6 0 0 1-1.6-1.6z"
-        fill="currentColor"
-        stroke="none"
-        opacity={on ? 1 : 0.38}
-      />
-    </svg>
-  )
-}
 
 function tone(freq: number) {
   const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
@@ -627,7 +605,7 @@ export function Overlay() {
   const [shotStrength, setShotStrength] = useState(13)
   const [shotRemember, setShotRemember] = useState(false)
   const [sidePanel, setSidePanel] = useState<'radius' | 'decor' | null>(null)
-  const [gray, setGray] = useState(false)
+  const [gray] = useState(false)
   const [barOff, setBarOff] = useState({ x: 0, y: 0 })
   const [barSize, setBarSize] = useState({ width: 640, height: 46 })
 
@@ -2723,7 +2701,6 @@ export function Overlay() {
   const canRedo = redoRef.current.length > 0
   void historyTick
 
-  const groupOf = (id: Tool) => GROUPS.find((group) => group.variants.some((variant) => variant.id === id))
 
   return (
     <div

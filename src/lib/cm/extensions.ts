@@ -19,7 +19,7 @@ import {
 } from '@codemirror/language'
 import { languages } from '@codemirror/language-data'
 
-export interface MarkdownEditorBundleOptions {
+interface MarkdownEditorBundleOptions {
   mode: 'source'
   readOnly: boolean
   applyingExternalRef: MutableRefObject<boolean>

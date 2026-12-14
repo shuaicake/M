@@ -7,7 +7,7 @@ const ZOOM_SMOOTH = 0.14
 const PAN_SMOOTH = 0.22
 const BTN_FACTOR = 1.1
 
-export interface ImageLightboxOptions {
+interface ImageLightboxOptions {
   /** 大图底部展示的图片路径 / 说明文字 */
   path?: string
   /** 该路径能否在资源管理器中定位 */

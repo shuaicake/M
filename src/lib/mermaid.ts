@@ -139,10 +139,6 @@ export function setMermaidTheme(theme: ResolvedTheme) {
   if (api) configure(api, theme)
 }
 
-export function mermaidGeneration() {
-  return generation
-}
-
 function normalize(code: string) {
   return code.replace(/\r\n/g, '\n').trim()
 }
@@ -198,7 +194,6 @@ export function isWeftVisualCodeBlock(block: HTMLElement): boolean {
 export function initialVisualPreviewShell(language: string, content: string): string | null {
   const lang = language.trim().toLowerCase()
   const payload = encodePayload(content)
-  const srcKey = normalize(content)
 
   if (lang === 'latex' || lang === 'tex' || lang === 'math') {
     try {
@@ -1411,15 +1406,6 @@ export function refreshMermaid(options?: { invalidate?: boolean }) {
 }
 
 /** 分屏初次载入：仅把可视块收成预览并重绘，勿在滚动时反复调用（会点预览开关导致闪） */
-export function refreshSplitPaneVisuals(scope: ParentNode | null = document) {
-  const root = scope ?? document
-  root.querySelectorAll<HTMLElement>('.milkdown-code-block').forEach((block) => {
-    if (block.querySelector('.milkdown-code-block-placeholder')) return
-    if (!isWeftVisualCodeBlock(block)) return
-    applyVisualBlockPreviewDefault(block)
-  })
-  refreshMermaid()
-}
 
 /** 左侧增量同步后：只收预览壳，不 invalidate 已渲染的 Mermaid / 公式 */
 export function touchSplitPaneVisualShells(scope: ParentNode | null = document) {

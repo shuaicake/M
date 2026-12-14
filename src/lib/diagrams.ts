@@ -1,4 +1,4 @@
-export interface DiagramPreset {
+interface DiagramPreset {
   id: string
   label: string
   hint: string
@@ -92,26 +92,4 @@ export interface DiagramEntry {
   index: number
   code: string
   label: string
-}
-
-export function extractDiagrams(markdown: string): DiagramEntry[] {
-  const entries: DiagramEntry[] = []
-  const regex = /```mermaid[^\n]*\n([\s\S]*?)```/g
-  let match: RegExpExecArray | null
-  while ((match = regex.exec(markdown))) {
-    const code = match[1].trimEnd()
-    const first = code
-      .split('\n')
-      .map((line) => line.trim())
-      .find((line) => line && !line.startsWith('%%'))
-    let label = first || '未命名图表'
-    const titleMatch = code.match(/^\s*(?:flowchart|graph)\s+[A-Za-z]{2}\s*$/m)
-    if (titleMatch) label = `流程图 · ${Math.round(match.index / Math.max(1, markdown.length) * 100)}%`
-    entries.push({
-      index: entries.length,
-      code,
-      label: label.replace(/^(flowchart|graph|sequenceDiagram|stateDiagram-v2|classDiagram|gantt|pie|mindmap)\s*/, '') || label,
-    })
-  }
-  return entries
 }

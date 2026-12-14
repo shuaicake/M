@@ -74,14 +74,6 @@ function collectPreviewBlocks(body: HTMLElement): HTMLElement[] {
   }) as HTMLElement[]
 }
 
-function mathBlockEnd(lines: string[], from: number): number {
-  if (!lines[from]?.trim().startsWith('$$')) return from + 1
-  if (lines[from].trim().endsWith('$$') && lines[from].trim().length > 4) return from + 1
-  for (let i = from + 1; i < lines.length; i += 1) {
-    if (lines[i].trim().endsWith('$$')) return i + 1
-  }
-  return lines.length
-}
 
 function collectProseBlocks(pm: HTMLElement): HTMLElement[] {
   const direct = Array.from(pm.children).filter((node) => node instanceof HTMLElement) as HTMLElement[]

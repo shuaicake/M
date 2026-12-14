@@ -39,7 +39,7 @@ export function holdSplitScrollSync(ms = 260) {
   holdUntil = Math.max(holdUntil, performance.now() + ms)
 }
 
-export type SplitScrollBridge = {
+type SplitScrollBridge = {
   getView: () => EditorView | null
   getMap: () => ScrollMapEntry[]
   getLineCount: () => number
@@ -75,7 +75,7 @@ export function bindSplitScrollSync(
   const makeHandler = (
     from: 'editor' | 'preview',
     srcKey: ScrollSide,
-    dstKey: ScrollSide,
+    _dstKey: ScrollSide,
     rafSlot: 'editorRaf' | 'previewRaf'
   ) => {
     return () => {

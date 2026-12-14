@@ -60,7 +60,7 @@ function saveDemoFiles(files: Record<string, string>) {
 }
 
 /** 浏览器环境下的降级实现，便于在开发时直接预览界面。 */
-export function createMockBridge(): WeftBridge {
+function createMockBridge(): WeftBridge {
   let files = loadDemoFiles()
   let settings: Settings = defaultSettings
   try {

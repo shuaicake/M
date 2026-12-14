@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useWeft } from '../store'
 import type { FileNode } from '../types'
 import { Icon } from './Icons'

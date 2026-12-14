@@ -1,4 +1,4 @@
-export interface LineHunk {
+interface LineHunk {
   from: number
   to: number
   insert: string

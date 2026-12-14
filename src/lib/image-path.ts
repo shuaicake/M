@@ -32,7 +32,7 @@ function resolveAbsolute(docPath: string, source: string) {
   return joinPath(base, relative)
 }
 
-export interface ImagePathInfo {
+interface ImagePathInfo {
   /** 在大图灯箱里展示的路径文字 */
   text: string
   /** 是否有可定位的本地路径 */

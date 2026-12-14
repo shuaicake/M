@@ -5,8 +5,8 @@ export type RecordFps = (typeof RECORD_FPS_OPTIONS)[number]
 
 export type RecordFinishMode = 'normal' | 'fast'
 
-export const RECORD_FPS_DEFAULT: RecordFps = 30
-export const RECORD_FPS_FAST_DEFAULT: RecordFps = 24
+const RECORD_FPS_DEFAULT: RecordFps = 30
+const RECORD_FPS_FAST_DEFAULT: RecordFps = 24
 
 export function defaultFpsForMode(mode: RecordFinishMode): RecordFps {
   return mode === 'fast' ? RECORD_FPS_FAST_DEFAULT : RECORD_FPS_DEFAULT

@@ -16,7 +16,7 @@ export function unregisterCodeEditor(path: string, view: EditorView) {
 }
 
 /** 跳到指定行（1 开始）；编辑器还没挂载时返回 false，由调用方重试 */
-export function jumpCodeEditorToLine(path: string, line: number): boolean {
+function jumpCodeEditorToLine(path: string, line: number): boolean {
   const view = views.get(path)
   if (!view || !view.dom.isConnected) return false
   const doc = view.state.doc

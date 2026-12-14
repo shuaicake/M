@@ -12,7 +12,7 @@
 |---|---|---|
 | `src/lib/editor-copy.ts` | 跨块选区全部逻辑：冻结开关、原子块染色、指针→文档位置、落点修正、复制/删除 | 1246 行 |
 | `src/lib/selection-guard.ts` | 全局指针与拖拽状态（谁在拖、拖到哪），供上面判断 | 约 180 行 |
-| `src/components/WysiwygEditor.tsx` | 事件绑定与主循环（`2199-2313` 是拖选状态机，`2262-2313` 是点击落点） | 4969 行 |
+| `src/components/WysiwygEditor.tsx` | 事件绑定与主循环（`2181` 起是拖选状态机，`2244` 起是点击落点） | 4952 行 |
 | `src/styles/editor.css` | `.weft-range-sel` 整块染色、块内 CM 高亮隐藏 | — |
 | `src/lib/editor-clipboard.ts` | 复制走 `gatherLiveCopyText` | 385 行 |
 
@@ -40,7 +40,7 @@ DOM Selection  ←→  PM state.selection  ←→  crossDragSelection 快照
 
 ## 3. 拖选状态机
 
-事件来自 `selection-guard.ts`，主循环在 `WysiwygEditor.tsx:2199`。
+事件来自 `selection-guard.ts`，主循环在 `WysiwygEditor.tsx:2181`。
 
 | 阶段 | 回调 | 动作 |
 |---|---|---|
@@ -136,11 +136,29 @@ DOM Selection  ←→  PM state.selection  ←→  crossDragSelection 快照
 
 ---
 
-## 9. 待清理（暂不动，避免牵连）
+## 9. 清理记录（2026-12-14）
 
-- `src/lib/mermaid.ts`：`mermaidGeneration()`、`refreshSplitPaneVisuals()` 零调用
-- `src/lib/bridge.ts`：`createMockBridge()` 零调用
-- `src/components/WysiwygEditor.tsx` 4969 行，偏大，但拆分会牵动大量闭包，暂不动
+**已删的死代码**（全部经引用计数确认零调用）：
+
+| 文件 | 删除内容 |
+|---|---|
+| `lib/file-kinds.ts` | `isOpenablePath`、`CODE_EXT`、`TEXT_EXT`、`isDockerfile`（只有 `kindForPath` 在用） |
+| `lib/goto-bridge.ts` | **整个文件**。`gotoHeadingInCm` / `gotoHeadingInPreview` 无人调用；`GotoHeadingDetail` 迁到 `types.ts` |
+| `lib/mermaid.ts` | `mermaidGeneration`、`refreshSplitPaneVisuals` |
+| `lib/diagrams.ts` | `extractDiagrams` |
+| `lib/export.ts` | `renderMarkdownPreview` |
+| `lib/export-paper-css.ts` | `buildPaperCss` |
+| `lib/outline-scroll.ts` | `pickActiveEditorScroller` |
+| `lib/prose-code-fold.ts` | `setCodeCollapsedMeta` |
+| `lib/prose-selection-span.ts` | `expandSelectionAcrossCodeBlocks` |
+| `lib/split-scroll.ts` | `canScrollRatio` |
+| `lib/editor-copy.ts` | `attachSourceCopy` |
+
+**顺带清掉的**：19 处未使用局部变量 / 导入（`tsc --noUnusedLocals` 归零）、35 个仅内部使用的多余 `export`。
+
+**注意**：`lib/samples.ts` 里的 `greet` 看着像死函数，其实是欢迎文档模板字符串里的示例代码，**不能删**。
+
+**仍待处理**：`WysiwygEditor.tsx` 4952 行偏大，拆分会牵动大量闭包，暂不动。
 
 ---
 

@@ -125,7 +125,7 @@ function hljsExportCss(): string {
 `
 }
 
-export function hasKatexInHtml(html: string): boolean {
+function hasKatexInHtml(html: string): boolean {
   return html.includes('class="katex') || html.includes("class='katex")
 }
 
@@ -148,6 +148,3 @@ export async function buildExportCss(htmlFragment: string): Promise<string> {
 }
 
 /** @deprecated 使用 buildExportCss */
-export function buildPaperCss(): string {
-  return paperTypographyCss() + hljsExportCss()
-}

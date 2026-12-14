@@ -127,7 +127,7 @@ export async function writeClipboardText(text: string): Promise<boolean> {
   }
 }
 
-export async function readClipboardText(): Promise<string> {
+async function readClipboardText(): Promise<string> {
   if (bridge.isElectron) {
     try {
       return await bridge.clipboard.readText()
@@ -166,13 +166,13 @@ export function cmSelectionSlice(view: CMView): string | null {
 }
 
 /** 源码栏 / 无选区时复制当前行 */
-export function copyTextFromCm(view: CMView): string {
+function copyTextFromCm(view: CMView): string {
   const { from, to } = view.state.selection.main
   if (from !== to) return view.state.sliceDoc(from, to)
   return view.state.doc.lineAt(from).text
 }
 
-export function copyTextFromProse(view: ProseView, host: HTMLElement): string | null {
+function copyTextFromProse(view: ProseView, host: HTMLElement): string | null {
   const cm = focusedCodeMirror(host)
   if (cm) {
     const slice = cmSelectionSlice(cm)
@@ -218,7 +218,7 @@ export async function performEditorCopy(options: {
   return ok
 }
 
-export function markdownFromProseSelection(
+function markdownFromProseSelection(
   runner: MilkdownRunner,
   view: ProseView,
   host: HTMLElement

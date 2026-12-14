@@ -3,7 +3,6 @@ import { useWeft } from '../store'
 import {
   clearMatches,
   collectMatches,
-  findRegExp,
   nearestToViewport,
   paintMatches,
   scrollRangeIntoView,

@@ -13,7 +13,3 @@ export function applyScrollRatio(el: HTMLElement, ratio: number) {
   if (Math.abs(el.scrollTop - target) <= SPLIT_SCROLL_EPS) return
   el.scrollTop = target
 }
-
-export function canScrollRatio(el: HTMLElement) {
-  return el.scrollHeight - el.clientHeight > SPLIT_SCROLL_EPS
-}

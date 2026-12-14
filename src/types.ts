@@ -111,7 +111,7 @@ export interface DocTab {
   scrollTop: number
 }
 
-export interface SearchHit {
+interface SearchHit {
   line: number
   text: string
 }
@@ -352,7 +352,7 @@ export interface ScrollMeta {
   sourceId?: string
 }
 
-export interface PinBounds {
+interface PinBounds {
   x?: number
   y?: number
   width?: number
@@ -364,4 +364,11 @@ declare global {
   interface Window {
     weft?: WeftBridge
   }
+}
+
+/** 大纲 / 命令面板跳转到标题时携带的事件负载（weft:goto-heading） */
+export interface GotoHeadingDetail {
+  text: string
+  line?: number
+  keyword?: string
 }

@@ -59,7 +59,6 @@ export function drawDemoLayer(
     const label = badge.text
     ctx.font = '600 18px "Segoe UI", "Microsoft YaHei", sans-serif'
     const padX = 16
-    const padY = 9
     const textW = ctx.measureText(label).width
     const boxW = textW + padX * 2
     const boxH = 36

@@ -11,7 +11,6 @@ function loadExport() {
 export function ExportButton() {
   const docs = useWeft((state) => state.docs)
   const activePath = useWeft((state) => state.activePath)
-  const rootPath = useWeft((state) => state.rootPath)
   const showToast = useWeft((state) => state.showToast)
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
 

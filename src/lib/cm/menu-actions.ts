@@ -215,19 +215,16 @@ export function runCmMenuAction(view: EditorView, action: EditorAction, docPath:
   if (action === 'table') {
     const snippet =
       '\n| 列 1 | 列 2 | 列 3 |\n| --- | --- | --- |\n|  |  |  |\n'
-    const { from, to } = view.state.selection.main
     replaceSelection(view, snippet)
     return
   }
   if (action === 'mermaid') {
     const preset = DIAGRAM_PRESETS[0]
-    const { from, to } = view.state.selection.main
     const snippet = `\n\`\`\`mermaid\n${preset.code}\n\`\`\`\n`
     replaceSelection(view, snippet)
     return
   }
   if (action === 'math-block') {
-    const { from, to } = view.state.selection.main
     replaceSelection(view, '\n```latex\nE = mc^2\n```\n')
     return
   }
