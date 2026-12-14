@@ -9,6 +9,8 @@ let pointerSelecting = false
 let guardInstalled = false
 const selectionEndListeners = new Set<() => void>()
 const selectionDragListeners = new Set<() => void>()
+/** 主键按下（拖选起步）时回调，用于记录选区起点 */
+const selectionStartListeners = new Set<() => void>()
 /** 主键拖选过程中的最新指针位置（用于外→代码块内局部高亮） */
 let lastSelectPointer: { x: number; y: number } | null = null
 /** 拖选起点在正文 PM，而非代码块内 CM（外→内跨块选区） */
@@ -31,8 +33,13 @@ function inEditorTarget(target: EventTarget | null) {
   return !!target.closest(EDITOR_SEL)
 }
 
-/** 仅在选择文字区域按下才算拖选；滚动条 / 行号槽不算 */
+/** 仅在选择文字区域按下才算拖选；滚动条 / 行号槽 / 工具栏按钮不算 */
 function isEditorTextPointerTarget(target: Element) {
+  // 工具栏上的按钮（复制、语言选择、折叠）不是文本：按在上面不该算「开始拖选」，
+  // 否则刚拖出来的跨块选区会在按下那一刻就被作废，块头「复制」就读不到选区了。
+  if (target.closest('button, .tools, .copy-button, .language-button, .weft-code-toggle')) {
+    return false
+  }
   if (target.closest('.cm-line, .cm-content')) return true
   if (target.closest('.ProseMirror')) return true
   return false
@@ -75,7 +82,7 @@ function editorHasFocus(editorRoot: Element) {
   return !!(active && editorRoot.contains(active))
 }
 
-export function isNativeTextSelecting() {
+function isNativeTextSelecting() {
   const sel = document.getSelection()
   if (!sel || sel.isCollapsed) return false
   const node = sel.anchorNode
@@ -113,6 +120,14 @@ export function onEditorSelectionDrag(listener: () => void) {
   }
 }
 
+/** 主键按下开始拖选（用于在起点处记录文档位置） */
+export function onEditorSelectionStart(listener: () => void) {
+  selectionStartListeners.add(listener)
+  return () => {
+    selectionStartListeners.delete(listener)
+  }
+}
+
 export function installEditorSelectionGuard() {
   if (guardInstalled) return () => {}
   guardInstalled = true
@@ -133,10 +148,16 @@ export function installEditorSelectionGuard() {
     pmCrossBlockDrag = !inCm
     cmCrossBlockDrag = inCm
     document.documentElement.classList.toggle('weft-pm-drag-select', pmCrossBlockDrag)
-    document.querySelectorAll('.milkdown-code-block .weft-cm-sel-layer').forEach((el) => el.remove())
     if (inCm) {
       target.closest('.milkdown-code-block')?.classList.remove('weft-range-sel')
     }
+    selectionStartListeners.forEach((fn) => {
+      try {
+        fn()
+      } catch {
+        /* 忽略 */
+      }
+    })
   }
 
   const onPointerMove = (event: PointerEvent) => {
@@ -183,12 +204,30 @@ export function installEditorSelectionGuard() {
   document.addEventListener('pointercancel', clearPointer, true)
   window.addEventListener('blur', clearPointer)
 
+  /**
+   * 拖选期间禁止原生「拖放文字」。
+   *
+   * 在正文里按住鼠标划选时，Chrome 有时会把这段选区当成一次 drag & drop：
+   * 松手时把拖动的文字**插入**到落点。实测会把文档写成一行行
+   * "ar" / "i" 这种碎块（还会自动存盘，等于毁文件）。
+   * 显式 draggable 的元素（表格行列手柄、图片）放行，块拖动不受影响。
+   */
+  const onDragStart = (event: DragEvent) => {
+    const target = event.target
+    if (!(target instanceof Element)) return
+    if (!inEditorTarget(target)) return
+    if (target.closest('[draggable="true"]')) return
+    event.preventDefault()
+  }
+  document.addEventListener('dragstart', onDragStart, true)
+
   return () => {
     guardInstalled = false
     pointerSelecting = false
     pmCrossBlockDrag = false
     cmCrossBlockDrag = false
     document.documentElement.classList.remove('weft-pm-drag-select')
+    document.removeEventListener('dragstart', onDragStart, true)
     document.removeEventListener('pointerdown', onPointerDown, true)
     document.removeEventListener('pointermove', onPointerMove, true)
     document.removeEventListener('pointerup', clearPointer, true)

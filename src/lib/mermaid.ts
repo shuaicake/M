@@ -33,6 +33,12 @@ const themes: Record<ResolvedTheme, Record<string, string>> = {
     clusterBorder: '#3d6f68',
     edgeLabelBackground: '#151513',
     titleColor: '#e6e4d9',
+    /**
+     * ER 图的属性行是隔行铺底的，mermaid 的 base 主题里这两个变量默认是**白 / 浅灰**，
+     * 不覆盖就会在深色底上出现一片白条 + 浅色字（等于看不见）。必须显式给深色值。
+     */
+    attributeBackgroundColorOdd: '#1b1d1c',
+    attributeBackgroundColorEven: '#222523',
     fontSize: '15px',
     fontFamily: FONT,
   },
@@ -55,16 +61,37 @@ const themes: Record<ResolvedTheme, Record<string, string>> = {
     clusterBorder: '#8fb3ad',
     edgeLabelBackground: '#fbfaf2',
     titleColor: '#100f0f',
+    attributeBackgroundColorOdd: '#fbfaf2',
+    attributeBackgroundColorEven: '#f1eee1',
     fontSize: '15px',
     fontFamily: FONT,
   },
 }
 
-const THEME_CSS = `
+/** ER 图属性行的隔行底色：奇数行必须压暗，否则深色主题下是近白色块 + 浅色字 */
+const ER_ROW_FILL: Record<ResolvedTheme, { odd: string; even: string }> = {
+  dark: { odd: '#1b1d1c', even: '#222523' },
+  light: { odd: '#fbfaf2', even: '#f1eee1' },
+}
+
+/**
+ * 注进 mermaid 生成的 SVG 里的样式。
+ *
+ * `themeVariables` 那套只对有对应变量的图种生效；ER 图的属性行是渲染器直接把颜色写进
+ * `<path fill="...">` 的，v11 上 `attributeBackgroundColorOdd/Even` 覆盖不到它 ——
+ * 深色主题下奇数行会保持主题默认的近白色，而文字又是浅色，整行等于看不见。
+ * 呈现属性（fill="..."）的优先级低于任何 CSS 规则，所以这里用选择器 + !important 兜住。
+ */
+function themeCss(theme: ResolvedTheme) {
+  const er = ER_ROW_FILL[theme]
+  return `
 .node rect, .node circle, .node ellipse, .node polygon, .node path { stroke-width: 1.25px; }
 .edgePath .path, .flowchart-link { stroke-width: 1.25px; }
 .label, .nodeLabel, .edgeLabel { font-weight: 500; }
+.row-rect-odd > path { fill: ${er.odd} !important; }
+.row-rect-even > path { fill: ${er.even} !important; }
 `
+}
 
 let currentTheme: ResolvedTheme = 'dark'
 let generation = 0
@@ -80,7 +107,7 @@ function configure(instance: MermaidApi, theme: ResolvedTheme) {
     theme: 'base',
     fontFamily: FONT,
     themeVariables: themes[theme],
-    themeCSS: THEME_CSS,
+    themeCSS: themeCss(theme),
     flowchart: { htmlLabels: true, curve: 'basis', padding: 16, nodeSpacing: 40, rankSpacing: 48 },
     sequence: { mirrorActors: false, actorMargin: 44 },
     er: { layoutDirection: 'TB' },
@@ -147,7 +174,7 @@ const loadingShell = '<div class="weft-mermaid-loading">正在绘制图表…</d
 
 const VISUAL_CODE_LANGS = new Set(['mermaid', 'mmd', 'latex', 'tex', 'math'])
 
-export function isVisualBlockLanguage(language: string): boolean {
+function isVisualBlockLanguage(language: string): boolean {
   const lang = language.trim().toLowerCase()
   return VISUAL_CODE_LANGS.has(lang)
 }
@@ -989,7 +1016,7 @@ function applyVisualBlockPreviewDefault(
   syncEditLabels()
 }
 
-export function setVisualBlockSourceEditing(block: HTMLElement, editing: boolean) {
+function setVisualBlockSourceEditing(block: HTMLElement, editing: boolean) {
   if (!isWeftVisualCodeBlock(block)) return
   block.dataset.weftVisualBlock = '1'
   const toggle = block.querySelector<HTMLButtonElement>('.preview-toggle-button')
@@ -1021,7 +1048,7 @@ export function toggleVisualBlockSourceEdit(block: HTMLElement) {
 }
 
 /** 图右上角的「源码 / 完成」跟着当前状态走 */
-export function syncEditLabels() {
+function syncEditLabels() {
   document.querySelectorAll<HTMLElement>('.milkdown-code-block').forEach((block) => {
     const button = block.querySelector<HTMLButtonElement>('.weft-mermaid__bar [data-act="edit"]')
     if (!button) return

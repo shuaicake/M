@@ -12,11 +12,14 @@
     "dev": "concurrently -k \"vite\" \"wait-on tcp:5173 && cross-env WEFT_DEV=1 electron .\"",
     "katex:export": "node scripts/build-katex-export-css.mjs",
     "typecheck": "tsc --noEmit",
+    "probe:drag": "node scripts/drag-probe.cjs",
+    "probe:handle": "node scripts/handle-probe.cjs",
     "build": "npm run typecheck && node scripts/build-katex-export-css.mjs && vite build",
     "start": "electron .",
     "icon": "node scripts/make-ico.cjs",
     "dist": "npm run icon && npm run build && node scripts/electron-pack.cjs",
-    "pack": "npm run icon && npm run build && node scripts/electron-pack.cjs --dir"
+    "pack": "npm run icon && npm run build && node scripts/electron-pack.cjs --dir",
+    "probe:cmout": "node scripts/cm-out-probe.cjs"
   },
   "dependencies": {
     "uiohook-napi": "^1.5.4"

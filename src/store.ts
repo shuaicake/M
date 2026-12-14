@@ -124,6 +124,20 @@ function closeDocPatch(state: WeftState, path: string) {
   }
 }
 
+/** 批量关闭：逐条复用单条关闭的收尾逻辑（空窗格移除、焦点回落到邻格），最后一次性提交 */
+function closeManyPatch(state: WeftState, paths: string[]) {
+  let next: WeftState = state
+  for (const path of paths) next = { ...next, ...closeDocPatch(next, path) }
+  return {
+    docs: next.docs,
+    layout: next.layout,
+    panePaths: next.panePaths,
+    activePane: next.activePane,
+    activePath: next.activePath,
+    headings: next.headings,
+  }
+}
+
 /** 测试阶段：每次启动都挂上并选中欢迎页。正式上线后改为 false。 */
 const SHOW_WELCOME_ON_LAUNCH = false
 
@@ -263,6 +277,16 @@ interface WeftState {
   setSettingsOpen: (open: boolean) => void
   updateSettings: (patch: Partial<Settings>) => Promise<void>
   openFolder: () => Promise<void>
+  /**
+   * 把从系统拖进窗口的路径打开：目录当工作区（走"在哪个窗口打开"的既有偏好），
+   * 文件在当前工作区打开；当前没有工作区时，用文件所在目录建工作区。
+   */
+  openDroppedPaths: (paths: string[]) => Promise<void>
+  /** 未记住偏好时弹出的「在哪个窗口打开」；null 表示不显示 */
+  folderAsk: string | null
+  setFolderAsk: (folder: string | null) => void
+  /** 在弹窗里选定打开方式，remember 时记住为默认行为 */
+  chooseFolderMode: (mode: 'this' | 'new', remember: boolean) => Promise<void>
   openFileDialog: () => Promise<void>
   loadFolder: (root: string) => Promise<void>
   refreshTree: () => Promise<void>
@@ -284,6 +308,8 @@ interface WeftState {
   focusPane: (pane: PaneId) => void
   newUntitled: () => void
   closeDoc: (path: string) => Promise<void>
+  /** 批量关闭：未保存的先静默保存，再一次性移除，只弹一次提示 */
+  closeDocs: (paths: string[]) => Promise<void>
   activateDoc: (path: string) => void
   /** Ctrl+Tab / Ctrl+Shift+Tab：按标签顺序切换文档 */
   cycleDoc: (dir: 1 | -1) => void
@@ -368,6 +394,7 @@ export const useWeft = create<WeftState>((set, get) => ({
   toast: null,
   loading: false,
   settingsOpen: false,
+  folderAsk: null,
 
   async init() {
     const raw = await bridge.settings.get()
@@ -506,10 +533,75 @@ export const useWeft = create<WeftState>((set, get) => ({
   },
 
   async openFolder() {
-    const mode = await bridge.dialog.openFolderMode()
-    if (!mode) return
     const folder = await bridge.dialog.openFolder()
     if (!folder) return
+    const mode = get().settings.openFolderMode ?? 'ask'
+    if (mode === 'new') {
+      await bridge.app.openFolderInNewWindow(folder)
+      return
+    }
+    if (mode === 'this') {
+      await get().loadFolder(folder)
+      return
+    }
+    // 先选文件夹再问「在哪打开」：弹窗里能显示具体是哪个目录，
+    // 少一次「选了打开方式又取消选择」的空转
+    set({ folderAsk: folder })
+  },
+
+  async openDroppedPaths(paths) {
+    const list = paths.filter(Boolean)
+    if (!list.length) return
+    let root = get().rootPath
+    const failures: string[] = []
+
+    for (const target of list) {
+      let isDir = false
+      try {
+        isDir = (await bridge.fs.stat(target)).isDir
+      } catch {
+        failures.push(target)
+        continue
+      }
+
+      if (isDir) {
+        const mode = get().settings.openFolderMode ?? 'ask'
+        if (mode === 'new') await bridge.app.openFolderInNewWindow(target)
+        else if (mode === 'this') await get().loadFolder(target)
+        else set({ folderAsk: target })
+        // 目录会连带换掉工作区，后面的文件按新工作区判断
+        root = get().rootPath
+        continue
+      }
+
+      // 文件不在当前工作区里：先把它的目录当工作区，否则侧栏 / 大纲都对不上
+      const dir = target.replace(/[\\/][^\\/]*$/, '')
+      if (!root || !withinPath(root, target)) {
+        await get().loadFolder(dir)
+        root = get().rootPath
+      }
+      await get().openFile(target)
+    }
+
+    if (failures.length) {
+      get().showToast(
+        failures.length === 1
+          ? `打不开：${failures[0].split(/[\\/]/).pop()}`
+          : `${failures.length} 个文件打不开`,
+        'error'
+      )
+    }
+  },
+
+  setFolderAsk(folder) {
+    set({ folderAsk: folder })
+  },
+
+  async chooseFolderMode(mode, remember) {
+    const folder = get().folderAsk
+    set({ folderAsk: null })
+    if (!folder) return
+    if (remember) await get().updateSettings({ openFolderMode: mode })
     if (mode === 'new') {
       await bridge.app.openFolderInNewWindow(folder)
       return
@@ -849,6 +941,17 @@ export const useWeft = create<WeftState>((set, get) => ({
       const next = await bridge.settings.set({ welcomed: true })
       set({ settings: next })
     }
+  },
+
+  async closeDocs(paths) {
+    const wanted = new Set(paths)
+    const targets = get().docs.filter((doc) => wanted.has(doc.path))
+    if (!targets.length) return
+    for (const doc of targets) {
+      if (get().docs.some((item) => item.path === doc.path && item.dirty)) await get().saveDoc(doc.path)
+    }
+    set(closeManyPatch(get(), targets.map((doc) => doc.path)))
+    if (targets.length > 1) get().showToast(`已关闭 ${targets.length} 个标签`, 'info')
   },
 
   activateDoc(path) {

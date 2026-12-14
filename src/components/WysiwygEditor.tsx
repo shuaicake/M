@@ -65,16 +65,30 @@ import {
 } from '../lib/editor-clipboard'
 import {
   attachUnifiedCopy,
+  beginDragSelectionAnchor,
+  clearCrossBlockDragSelection,
   clearInactiveCodeBlockSelections,
+  crossBlockCopyFor,
+  crossBlockDeleteSelection,
   finalizeProseCrossBlockSelection,
+  freezeProseSelectionSync,
+  hasCrossBlockDragSelection,
+  placeCaretFromBlankClick,
+  placeCaretInTableBlank,
+  placeCaretOnNearestLine,
   refreshCrossBlockSelectionHead,
+  shouldHoldSelectionAfterDrag,
   syncCodeBlocksInSelection,
+  syncProseSelectionFromDom,
+  unfreezeProseSelectionSync,
 } from '../lib/editor-copy'
 import {
+  isAnyCrossBlockDrag,
   isEditorPointerSelecting,
   isProseCrossBlockDrag,
   onEditorSelectionDrag,
   onEditorSelectionEnd,
+  onEditorSelectionStart,
   shouldPauseEditorSync,
 } from '../lib/selection-guard'
 import { applyScrollRatio, scrollRatioOf } from '../lib/split-scroll'
@@ -1447,7 +1461,16 @@ export function WysiwygEditor({
       const block = btn.closest('.milkdown-code-block')
       const cmRoot = block?.querySelector('.cm-editor')
       const cm = cmRoot ? EditorView.findFromDOM(cmRoot as HTMLElement) : null
-      const text = cm?.state.doc.toString() ?? block?.querySelector('.cm-content')?.textContent ?? ''
+      // 选区跨进了本块：块头「复制」跟 Ctrl+C 取同一份文本（正文 + 整块），
+      // 否则视觉上是「整块被选中」、点复制却只给块内文本，两边对不上。
+      const foldView = getFoldView()
+      const fromSelection =
+        foldView && block instanceof HTMLElement ? crossBlockCopyFor(foldView, host, block) : null
+      const text =
+        fromSelection ??
+        cm?.state.doc.toString() ??
+        block?.querySelector('.cm-content')?.textContent ??
+        ''
       if (!text) {
         useWeft.getState().showToast('没有可复制的内容', 'error')
         return
@@ -1679,6 +1702,8 @@ export function WysiwygEditor({
         block?.classList.add('is-current-block')
         syncCodeBlocksInSelection(view, host)
         syncCodeBlockLanguageLabels(host)
+        // 选区一改（点击 / Shift+扩展 / 输入），松手时存下的块内精确区间就作废了
+        bridge.editor.copyState(hasCrossBlockDragSelection(view))
 
         if (!editableRef.current) {
           tableRef.current = null
@@ -2160,6 +2185,11 @@ export function WysiwygEditor({
   useEffect(() => {
     const host = hostRef.current
     if (!host || !ready) return
+    // DEV 探针需要拿到 EditorView（选区调试用），生产构建里这段会被摇掉
+    if (import.meta.env.DEV) {
+      ;(globalThis as unknown as { __weftView?: unknown }).__weftView =
+        crepeRef.current?.editor.ctx.get(editorViewCtx) ?? null
+    }
     return attachUnifiedCopy(host, () => crepeRef.current?.editor.ctx.get(editorViewCtx) ?? null, {
       editable: () => editableRef.current,
     })
@@ -2176,6 +2206,9 @@ export function WysiwygEditor({
         const host = hostRef.current
         const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
         if (!host || !view?.state) return
+        // 真的拖起来了：立刻冻结 PM 的选区回读/回写，避免它每帧把原生选区折回或夹掉
+        if (isAnyCrossBlockDrag()) freezeProseSelectionSync(view)
+        // 代码块起手：拖到正文时把 PM head 跟上（正文起手交给原生绘制，松手时再定模型）
         refreshCrossBlockSelectionHead(view, host)
         syncCodeBlocksInSelection(view, host)
       })
@@ -2190,13 +2223,93 @@ export function WysiwygEditor({
       if (!host || !view?.state) return
       finalizeProseCrossBlockSelection(view, host)
       syncCodeBlocksInSelection(view, host)
+      /**
+       * 跨过代码块 / 表格的选区必须继续冻结：一解冻，PM 会立刻把选区改写
+       * （表格折回首格、代码块端点被夹掉），屏幕上的高亮当场消失。
+       * 普通段落内的选区没有这个问题，解冻并把 DOM 选区读回模型，键盘操作才正常。
+       */
+      if (!shouldHoldSelectionAfterDrag()) {
+        unfreezeProseSelectionSync()
+        syncProseSelectionFromDom(view)
+      }
+      // 原生选区拿不到块内端点，右键菜单要靠这个标记才知道「有东西可复制」
+      bridge.editor.copyState(hasCrossBlockDragSelection(view))
+    }
+    const runStart = () => {
+      const host = hostRef.current
+      const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+      if (!host || !view?.state) return
+      // 新的点击：先解冻，让 PM 能正常处理这次按下（否则光标落不下去）
+      unfreezeProseSelectionSync()
+      beginDragSelectionAnchor(view, host)
+      bridge.editor.copyState(false)
     }
     const offDrag = onEditorSelectionDrag(runDrag)
     const offEnd = onEditorSelectionEnd(runEnd)
+    const offStart = onEditorSelectionStart(runStart)
     return () => {
       offDrag()
       offEnd()
+      offStart()
     }
+  }, [ready, path])
+
+  /**
+   * 点正文外的空白：现在点了完全没反应（事件落在 .ProseMirror 外面，PM 收不到）。
+   * 按 Word / 飞书的直觉把光标放到最近的位置：最后一块下方 → 文档末尾，
+   * 第一块上方 → 文档开头，左右留白 → 那一块的行首 / 行尾。
+   */
+  useEffect(() => {
+    const scroller = scrollRef.current
+    const host = hostRef.current
+    if (!scroller || !host || !ready) return
+    const onDown = (event: MouseEvent) => {
+      if (event.button !== 0) return
+      const target = event.target
+      if (!(target instanceof Node) || !scroller.contains(target)) return
+      if (target instanceof Element && target.closest('button, .weft-table-bar, .milkdown-toolbar')) return
+      const pm = host.querySelector<HTMLElement>('.ProseMirror')
+      /**
+       * 表格块的 padding：命中的是 wrapper 而不是单元格，PM 会把光标丢回表格外的上一块。
+       * 这段空白归 M 自己管（判在 `pm.contains` 之前，否则轮不到）。
+       */
+      const tableBlock =
+        target instanceof Element ? target.closest<HTMLElement>('.milkdown-table-block') : null
+      if (tableBlock && !(target instanceof Element && target.closest('th, td'))) {
+        const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+        if (view?.state) {
+          unfreezeProseSelectionSync()
+          if (placeCaretInTableBlank(view, tableBlock, event.clientX, event.clientY)) {
+            event.preventDefault()
+          }
+        }
+        return
+      }
+      if (pm && pm.contains(target)) {
+        /**
+         * 行距 / 块间距这类「不在任何一行里」的点：Chrome 会把 y 归到最近行但丢掉 x，
+         * 光标因此跑到行末。这里只修正坐标，行内点击原样交给 PM。
+         */
+        const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+        if (view?.state) {
+          unfreezeProseSelectionSync()
+          if (placeCaretOnNearestLine(view, pm, event.clientX, event.clientY)) {
+            event.preventDefault()
+            /** PM 在 view.dom 的冒泡阶段还会拿原坐标再算一次，会把刚设好的光标覆盖回行末 */
+            event.stopPropagation()
+          }
+        }
+        return
+      }
+      const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+      if (!view?.state) return
+      unfreezeProseSelectionSync()
+      if (placeCaretFromBlankClick(view, host, event.clientX, event.clientY)) {
+        event.preventDefault()
+      }
+    }
+    scroller.addEventListener('mousedown', onDown, true)
+    return () => scroller.removeEventListener('mousedown', onDown, true)
   }, [ready, path])
 
   useEffect(() => {
@@ -2204,6 +2317,37 @@ export function WysiwygEditor({
     if (!host || !ready) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (!host.contains(event.target as Node)) return
+      // 任何按键都会让「松手时的跨块选区」过期（方向键扩选 / Ctrl+A / 输入）。
+      // 复制、剪切要留着它才能取到跨块内容，所以那两个键不清。
+      const isClipboardKey =
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        ['c', 'x'].includes(event.key.toLowerCase())
+      /**
+       * 跨块选区松手后处于「冻结」状态（PM 不回读选区）。键盘一来就得解冻，
+       * 否则模型里还是旧的选区，删除 / 输入会作用在错的地方。
+       */
+      if (!isClipboardKey) {
+        const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+        const held = view ? hasCrossBlockDragSelection(view) : false
+        unfreezeProseSelectionSync()
+        if (view && held && (event.key === 'Delete' || event.key === 'Backspace')) {
+          // 跨块选区的删除自己来：模型里表达不了「跨代码块 + 表格」的选区
+          if (crossBlockDeleteSelection(view)) {
+            event.preventDefault()
+            syncCodeBlocksInSelection(view, host)
+            bridge.editor.copyState(false)
+            return
+          }
+        }
+        if (view) syncProseSelectionFromDom(view)
+      }
+      if (!isClipboardKey && clearCrossBlockDragSelection()) {
+        bridge.editor.copyState(false)
+        // 快照一作废，块的整块染色也要跟着撤，否则会留在屏幕上没有对应选区
+        const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+        if (view) syncCodeBlocksInSelection(view, host)
+      }
       const t = event.target
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return
       const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
@@ -2262,7 +2406,6 @@ export function WysiwygEditor({
         !isProseCrossBlockDrag()
       ) {
         block.classList.remove('weft-range-sel')
-        block.querySelector('.weft-cm-sel-layer')?.remove()
       }
       if (!isProseCrossBlockDrag()) return
       if (!t.closest('.milkdown-code-block .cm-editor')) return

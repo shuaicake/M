@@ -113,9 +113,14 @@ export function createMockBridge(): WeftBridge {
       onAction: () => () => {},
       claimContextMenu: () => {},
       role: async () => false,
+      copyState: () => {},
+    },
+    // 浏览器里拿不到本地路径（File.path 已废弃，也没有 webUtils），
+    // 拖文件进窗口一律当「不支持」处理。
+    file: {
+      pathForFile: () => '',
     },
     dialog: {
-      openFolderMode: async () => 'this',
       openFolder: async () => null,
       openFile: async () => [],
       saveAs: async () => null,

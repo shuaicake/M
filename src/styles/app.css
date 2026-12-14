@@ -4290,7 +4290,9 @@ body.is-tab-dragging * {
 .pane-menu {
   position: fixed;
   z-index: 400;
-  min-width: 150px;
+  min-width: 172px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   padding: 4px;
@@ -4298,6 +4300,21 @@ body.is-tab-dragging * {
   border-radius: 8px;
   background: var(--panel-2);
   box-shadow: 0 14px 34px color-mix(in srgb, var(--bg) 62%, transparent);
+}
+
+.pane-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  justify-content: space-between;
+}
+
+.pane-menu__hint {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  color: var(--text-3);
 }
 
 .pane-menu button {
@@ -4520,4 +4537,293 @@ body.is-tab-dragging * {
 
 .weft-scroll-thumb:hover {
   background: color-mix(in srgb, var(--text-2) 72%, transparent);
+}
+
+/* ---------------- 打开文件夹：在哪个窗口 ---------------- */
+
+/* 替代 Electron 原生 messageBox：Windows 会把非通用按钮渲染成整行命令链接，
+ * 在深色界面里像一张贴错的系统图。这里用应用内弹窗，顺序也按本应用惯例：
+ * 两个选项做主决策，取消固定在底部左侧当退路。 */
+/*
+ * 从系统拖文件进窗口时的落点提示。
+ *
+ * 这一层必须 `pointer-events: none`：它铺满整个视口，一旦能接事件，
+ * dragover / drop 就会打到它身上，编辑器自己的放置逻辑全部收不到。
+ */
+.file-drop {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--bg-deep) 46%, transparent);
+  backdrop-filter: blur(3px);
+  animation: fade-in 110ms var(--ease);
+}
+
+.file-drop__card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  width: min(420px, 82vw);
+  padding: 30px 26px 26px;
+  border-radius: var(--radius-lg);
+  border: 1.5px dashed color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: color-mix(in srgb, var(--panel-2) 92%, transparent);
+  box-shadow: var(--shadow-3);
+  text-align: center;
+}
+
+.file-drop__icon {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  border-radius: 14px;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.file-drop__title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.file-drop__hint {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-3);
+}
+
+.folder-ask__overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: color-mix(in srgb, var(--bg-deep) 52%, transparent);
+  backdrop-filter: blur(8px);
+  animation: fade-in 140ms var(--ease);
+}
+
+.folder-ask {
+  width: min(460px, 92vw);
+  padding: 14px 18px 14px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--panel-2) 97%, transparent);
+  box-shadow: var(--shadow-3);
+  animation: palette-in 200ms var(--ease);
+}
+
+.folder-ask__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 22px;
+}
+
+.folder-ask__eyebrow {
+  font-size: 10.5px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+
+.folder-ask__close {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin-right: -6px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+  transition: background var(--fast), color var(--fast);
+}
+
+.folder-ask__close:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.folder-ask__title {
+  margin: 8px 0 0;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--text);
+}
+
+.folder-ask__target {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-soft);
+  background: color-mix(in srgb, var(--surface) 52%, transparent);
+  color: var(--text-3);
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.folder-ask__target svg {
+  flex: none;
+  align-self: center;
+  color: var(--text-3);
+}
+
+.folder-ask__name {
+  flex: none;
+  font-size: 12.6px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.folder-ask__path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.folder-ask__options {
+  display: grid;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.folder-ask__option {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 11px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-soft);
+  background: color-mix(in srgb, var(--surface) 46%, transparent);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+  transition:
+    background var(--fast),
+    border-color var(--fast),
+    box-shadow var(--fast);
+}
+
+.folder-ask__option.is-active {
+  border-color: color-mix(in srgb, var(--accent) 52%, transparent);
+  background: color-mix(in srgb, var(--accent-softer) 86%, var(--surface));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent);
+}
+
+.folder-ask__option-icon {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--accent-softer);
+  color: var(--accent);
+}
+
+.folder-ask__option-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.folder-ask__option-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.folder-ask__option-hint {
+  font-size: 11.4px;
+  line-height: 1.45;
+  color: var(--text-3);
+}
+
+.folder-ask__option-key {
+  padding: 1px 5px;
+  border-radius: 5px;
+  border: 1px solid var(--border-soft);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-3);
+  opacity: 0;
+  transition: opacity var(--fast);
+}
+
+.folder-ask__option.is-active .folder-ask__option-hint {
+  color: var(--text-2);
+}
+
+.folder-ask__option.is-active .folder-ask__option-key {
+  opacity: 0.65;
+}
+
+.folder-ask__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.folder-ask__remember {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.6px;
+  color: var(--text-3);
+  cursor: pointer;
+  user-select: none;
+}
+
+.folder-ask__remember input {
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.folder-ask__remember:hover {
+  color: var(--text-2);
+}
+
+.folder-ask__cancel {
+  height: 28px;
+  padding: 0 11px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12.2px;
+  cursor: pointer;
+  transition: background var(--fast), color var(--fast);
+}
+
+.folder-ask__cancel:hover {
+  background: var(--hover);
+  color: var(--text);
 }

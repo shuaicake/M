@@ -12,3 +12,6 @@ yarn-error.log*
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# 探针截图
+scripts/.shots/

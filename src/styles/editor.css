@@ -2423,7 +2423,13 @@
   pointer-events: none;
   z-index: 48;
   transform: translateY(3px) scale(0.96);
+  /* 位置由 floating-ui 用 left/top 写，active 块由插件按 200ms 节流更新。
+     top/left 的过渡必须写在「基线（隐藏）态」：插件换块时是 hide → show，
+     如果只写在 [data-show='true'] 里，变化落点和 transition-property 生效在同一次
+     样式重算里，按规范不会起动画，六点就会原地瞬移。165ms < 200ms 正好接上下一拍。 */
   transition:
+    top 200ms linear,
+    left 200ms linear,
     opacity 120ms ease 70ms,
     transform 150ms cubic-bezier(0.22, 0.61, 0.36, 1);
 }
@@ -2541,43 +2547,50 @@ body.weft-block-dragging-active * {
   margin-top: var(--weft-code-stitch) !important;
 }
 
-.milkdown .milkdown-code-block.weft-range-sel {
-  outline: 2px solid color-mix(in srgb, var(--accent) 48%, transparent);
+/*
+ * 被跨块拖选覆盖的不可编辑块：整块染色（飞书 / Notion 的代码块、图片块就是这个观感）。
+ * 只加一层描边 + 半透明底色，不改块自身背景，浅色深色主题都能用。
+ * 底色要够重：12% 在深色代码块上几乎看不出来，用户会以为「没有被选中」。
+ */
+.milkdown .milkdown-code-block.weft-range-sel,
+.milkdown .milkdown-image-block.weft-range-sel {
+  position: relative;
+  outline: 2px solid color-mix(in srgb, var(--accent) 62%, transparent);
   outline-offset: 1px;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent);
 }
 
-/* 正文拖选盖住代码块时：失焦 CM 也显示行内选区色（与块内自己选中时一致） */
-.milkdown .milkdown-code-block.weft-range-sel .cm-editor:not(.cm-focused) .cm-selectionBackground {
-  background: var(--code-selection) !important;
+.milkdown .milkdown-code-block.weft-range-sel::after,
+.milkdown .milkdown-image-block.weft-range-sel::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  pointer-events: none;
 }
 
-.milkdown .milkdown-code-block .weft-sel-mark {
-  background: var(--code-selection);
-  border-radius: 2px;
+
+/*
+ * 整块染色期间，块内 CodeMirror 自己那层选区 / 光标要藏起来。
+ * 以前是每帧 `cm.dispatch` 把块内选区折叠掉，结果 CM 每次都把折叠选区写进 DOM，
+ * 把正文那半的原生选区顶掉 —— 这就是「拖动中忽亮忽灭 + 疯狂抖动」。
+ * 现在改成纯 CSS：不动 CM 的 state，只是不画。
+ */
+.milkdown .milkdown-code-block.weft-range-sel .cm-selectionLayer,
+.milkdown .milkdown-code-block.weft-range-sel .cm-selectionBackground,
+.milkdown .milkdown-code-block.weft-range-sel .cm-cursor,
+.milkdown .milkdown-code-block.weft-range-sel .cm-dropCursor {
+  display: none !important;
 }
 
-/* 正文外→内拖选：CM 不抢 pointer / focus，高亮由 CM 选区镜像（drawSelection）绘制 */
+/* 正文外→内拖选：CM 不抢 pointer / focus，块内不做逐行镜像 */
 html.weft-pm-drag-select .milkdown-code-block .codemirror-host {
   pointer-events: none;
 }
+
 html.weft-pm-drag-select .milkdown-code-block .tools {
-  pointer-events: none;
-}
-
-.milkdown .milkdown-code-block .weft-cm-sel-layer {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  z-index: 4;
-  overflow: hidden;
-  border-radius: inherit;
-}
-
-.milkdown .milkdown-code-block .weft-cm-sel-overlay {
-  position: absolute;
-  background: var(--code-selection);
-  border-radius: 2px;
   pointer-events: none;
 }
 
@@ -3139,4 +3152,16 @@ html.weft-pm-drag-select .milkdown-code-block .tools {
 .milkdown .milkdown-code-block.weft-folded,
 .milkdown .milkdown-code-block.weft-folded.weft-code-collapsed {
   display: none !important;
+}
+
+/* 代码块 / mermaid 的工具栏是界面按钮，不属于正文。
+   跨块拖选时浏览器会把它们的文字（「Text」「复制」「预览」「源码」）一起圈进选区，
+   导致复制出来的文本混入界面文字。这里让工具栏整体不参与文本选择。 */
+.milkdown .milkdown-code-block .tools,
+.milkdown .milkdown-code-block .tools *,
+.milkdown .milkdown-code-block .language-button,
+.milkdown .milkdown-code-block .weft-mermaid__bar,
+.milkdown .milkdown-code-block .weft-mermaid__bar * {
+  user-select: none;
+  -webkit-user-select: none;
 }

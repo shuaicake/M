@@ -25,6 +25,11 @@ let lastFocused = null
 const extraWindows = new Set()
 /** 每个窗口自己的目录监听（fs:watch），按 webContents.id 存 */
 const watchers = new Map()
+/**
+ * 渲染层是否握着「原生选区表达不了」的精确选区（拖选跨进代码块时，端点在
+ * contenteditable=false 的 node view 上，selectionText 是空的）。右键菜单据此决定是否给出「复制」。
+ */
+const copyStateByWindows = new Map()
 
 function activeWindow() {
   const focused = BrowserWindow.getFocusedWindow()
@@ -457,6 +462,7 @@ async function createWindow(options = {}) {
       skipEditorMenu = false
       return
     }
+    const hasCustomCopy = copyStateByWindows.get(webContentsId) === true
     const items = []
     if (params.linkURL) {
       items.push({ label: '在浏览器中打开链接', click: () => shell.openExternal(params.linkURL) })
@@ -469,6 +475,10 @@ async function createWindow(options = {}) {
         label: '复制为纯文本',
         click: () => clipboard.writeText(params.selectionText),
       })
+    } else if (hasCustomCopy) {
+      // 跨进代码块时原生 selectionText 为空（端点在 contenteditable=false 的 node view），
+      // role:'copy' 读不到，只能让渲染层用手上的精确区间取值
+      items.push({ label: '复制', click: () => sendEditorAction('copy') })
     }
     if (params.isEditable) {
       if (params.selectionText) {
@@ -509,6 +519,7 @@ async function createWindow(options = {}) {
       watchers.delete(webContentsId)
     }
     extraWindows.delete(win)
+    copyStateByWindows.delete(webContentsId)
     if (mainWindow === win) mainWindow = null
     if (lastFocused === win) lastFocused = null
   })
@@ -575,28 +586,9 @@ function registerIpc() {
     await createWindow({ secondary: true, openFolder: guardPath(folder) })
     return true
   })
-  ipcMain.handle('dialog:open-folder-mode', async (event) => {
-    const settings = await readSettings()
-    const saved = settings.openFolderMode || 'ask'
-    if (saved === 'this' || saved === 'new') return saved
-    const parent = windowOf(event)
-    const boxOptions = {
-      type: 'question',
-      title: '打开文件夹',
-      message: '在哪里打开这个文件夹？',
-      detail: '可以只在这个窗口打开，也可以新开一个窗口，两个项目并排使用。',
-      buttons: ['此窗口打开', '新窗口打开', '取消'],
-      defaultId: 0,
-      cancelId: 2,
-      checkboxLabel: '记住选择，下次不再询问',
-    }
-    const result = parent
-      ? await dialog.showMessageBox(parent, boxOptions)
-      : await dialog.showMessageBox(boxOptions)
-    if (result.response === 2) return null
-    const mode = result.response === 1 ? 'new' : 'this'
-    if (result.checkboxChecked) await patchSettings({ openFolderMode: mode })
-    return mode
+  // 渲染层是否握着非原生选区（跨进代码块时的精确区间），右键菜单要用
+  ipcMain.on('editor:copy-state', (event, has) => {
+    copyStateByWindows.set(event.sender.id, !!has)
   })
 
   // 右键菜单里的剪切 / 复制 / 粘贴走系统的编辑命令，比渲染层的 execCommand 稳
@@ -924,14 +916,47 @@ function migrateLegacyProfile() {
   }
 }
 
+/**
+ * 关联里该写哪个 exe。
+ *
+ * portable 版运行时 `process.execPath` 是 `%TEMP%\<随机名>\m.exe` —— 那是**解压出来的临时副本**。
+ * 一旦把它写进注册表，以后双击 .md 永远启动那一份：重新打包、换新版本都无效，
+ * 因为 Windows 打开的是上次解压留下的旧 exe。（就踩过这个坑：代码全改了，看到的还是旧界面。）
+ *
+ * electron-builder 的 portable 启动器会注入 `PORTABLE_EXECUTABLE_FILE`，指向用户双击的那个 exe，
+ * 路径稳定，才是该写进注册表的。安装版没有这个变量，`process.execPath` 本身就是稳定路径。
+ */
+function assocTargetExe() {
+  const portable = process.env.PORTABLE_EXECUTABLE_FILE
+  if (portable && fs.existsSync(portable)) return portable
+  /**
+   * `release\win-unpacked` 只是打包的中间产物，每次打包都会被整体改名挪走。
+   * 把它的路径写进关联，等于下次打包后双击 .md 直接打不开 —— 这种目录版启动时不要碰关联。
+   */
+  if (/[\\/]win-unpacked[\\/]/i.test(process.execPath)) return null
+  return process.execPath
+}
+
 /** 在用户级注册 .md 关联，让「打开方式」里能找到 M（可重复执行） */
 function registerFileAssociation() {
   if (process.platform !== 'win32' || !app.isPackaged) return
-  const exe = process.execPath
+  const exe = assocTargetExe()
+  if (!exe) return
   const exeName = path.basename(exe)
-  // 异步执行：reg.exe 同步调用会卡住主进程，启动后那一下「顿」比注册本身更明显
+  /**
+   * 写注册表失败必须闭嘴。
+   *
+   * `reg.exe` 可能被安全软件 / 组策略拦掉，此时 `execFile` 会 **同步抛 spawn EPERM**，
+   * 而这里跑在定时器里、没有 try —— 整个主进程直接弹「A JavaScript error occurred
+   * in the main process」。文件关联只是顺手做的好事，不该把应用搞崩。
+   */
   const reg = (args) => {
-    execFile('reg.exe', args, { windowsHide: true }, () => {})
+    try {
+      const child = execFile('reg.exe', args, { windowsHide: true }, () => {})
+      child.on('error', () => {})
+    } catch {
+      /* 拦掉 / 不存在都不影响使用 */
+    }
   }
   const progId = 'HKCU\\Software\\Classes\\M.Markdown'
   reg(['add', progId, '/ve', '/d', 'M Markdown Document', '/f'])

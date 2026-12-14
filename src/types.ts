@@ -161,9 +161,16 @@ export interface WeftBridge {
     onAction: (cb: (payload: { action: string; payload?: unknown }) => void) => () => void
     claimContextMenu: () => void
     role: (name: 'cut' | 'copy' | 'paste' | 'selectAll' | 'undo' | 'redo') => Promise<boolean>
+    copyState: (has: boolean) => void
+  }
+  /**
+   * 从系统拖进窗口的文件拿真实路径。
+   * Electron 32 起 `File.path` 已被移除，只能走主进程的 `webUtils.getPathForFile`。
+   */
+  file: {
+    pathForFile: (file: File) => string
   }
   dialog: {
-    openFolderMode: () => Promise<'ask' | 'this' | 'new' | null>
     openFolder: () => Promise<string | null>
     openFile: () => Promise<string[]>
     saveAs: (options: {

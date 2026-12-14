@@ -15,6 +15,8 @@ import { Sidebar } from './components/Sidebar'
 import { PaneTabs } from './components/PaneTabs'
 import { StatusBar } from './components/StatusBar'
 import { NameDialog } from './components/NameDialog'
+import { FileDropOverlay } from './components/FileDropOverlay'
+import { OpenFolderDialog } from './components/OpenFolderDialog'
 import { SettingsDialog } from './components/SettingsDialog'
 import { Icon, WeftMark } from './components/Icons'
 import { isSelfWrite, paneIdsOf, useWeft } from './store'
@@ -138,6 +140,7 @@ export default function App() {
   const panePaths = useWeft((state) => state.panePaths)
   const activePane = useWeft((state) => state.activePane)
   const recentFiles = useWeft((state) => state.settings.recentFiles)
+  const folderAsk = useWeft((state) => state.folderAsk)
 
   const active = docs.find((doc) => doc.path === activePath) ?? null
   const paneCount = paneIdsOf(layout).length
@@ -705,6 +708,16 @@ export default function App() {
         </Suspense>
       ) : null}
       <SettingsDialog />
+      <FileDropOverlay />
+      {folderAsk ? (
+        <OpenFolderDialog
+          folder={folderAsk}
+          onCancel={() => useWeft.getState().setFolderAsk(null)}
+          onChoose={(modeChoice, rememberChoice) => {
+            void useWeft.getState().chooseFolderMode(modeChoice, rememberChoice)
+          }}
+        />
+      ) : null}
       {createDialog ? (
         <NameDialog
           title={createDialog.mode === 'file' ? '新建文件' : '新建文件夹'}

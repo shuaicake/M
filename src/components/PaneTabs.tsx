@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { paneIdsOf, useWeft } from '../store'
+import { actionAccel } from '../lib/keymap'
 import type { PaneId, PaneSide } from '../types'
 import { Icon } from './Icons'
 
@@ -145,6 +146,25 @@ function dropTargetAt(event: PointerEvent, drag: DragState): DropTarget | null {
   return { kind: 'move', pane }
 }
 
+function MenuItem({
+  label,
+  hint,
+  disabled,
+  onClick,
+}: {
+  label: string
+  hint?: string
+  disabled?: boolean
+  onClick?: () => void
+}) {
+  return (
+    <button className="pane-menu__item" disabled={disabled} onClick={onClick}>
+      <span>{label}</span>
+      {hint ? <kbd className="pane-menu__hint">{hint}</kbd> : null}
+    </button>
+  )
+}
+
 /** 每个窗格自己的标签栏：拖拽可排序、跨窗格移动，拖到窗格边缘可分屏（最多 4 格） */
 export function PaneTabs({ pane, onClosePane }: { pane: PaneId; onClosePane?: () => void }) {
   const docs = useWeft((state) => state.docs)
@@ -156,8 +176,11 @@ export function PaneTabs({ pane, onClosePane }: { pane: PaneId; onClosePane?: ()
 
   const [drag, setDrag] = useState<DragState | null>(null)
   const [menu, setMenu] = useState<MenuState | null>(null)
+  const menuRef = useRef<HTMLDivElement | null>(null)
+  const [menuPos, setMenuPos] = useState<{ left: number; top: number } | null>(null)
   const dragRef = useRef<DragState | null>(null)
   const suppressClick = useRef(false)
+  const closeAccel = useWeft((state) => actionAccel(state.settings, 'closeTab'))
 
   useEffect(() => {
     const onMove = (event: PointerEvent) => {
@@ -231,6 +254,30 @@ export function PaneTabs({ pane, onClosePane }: { pane: PaneId; onClosePane?: ()
       document.removeEventListener('keydown', onKey, true)
     }
   }, [menu])
+
+  /** 菜单贴着窗口边缘弹出时向内收，否则项一多就溢出屏幕 */
+  useLayoutEffect(() => {
+    if (!menu || !menuRef.current) {
+      setMenuPos(null)
+      return
+    }
+    const box = menuRef.current.getBoundingClientRect()
+    const pad = 8
+    setMenuPos({
+      left: Math.max(pad, Math.min(menu.x, window.innerWidth - box.width - pad)),
+      top: Math.max(pad, Math.min(menu.y, window.innerHeight - box.height - pad)),
+    })
+  }, [menu])
+
+  const menuDocs = menu ? docs.filter((doc) => doc.group === menu.pane) : []
+  const menuIndex = menu ? menuDocs.findIndex((doc) => doc.path === menu.path) : -1
+  const leftDocs = menuIndex > 0 ? menuDocs.slice(0, menuIndex) : []
+  const rightDocs = menuIndex >= 0 ? menuDocs.slice(menuIndex + 1) : []
+  const otherDocs = menu ? menuDocs.filter((doc) => doc.path !== menu.path) : []
+  const closeThese = (list: Array<{ path: string }>) => {
+    setMenu(null)
+    void useWeft.getState().closeDocs(list.map((doc) => doc.path))
+  }
 
   const preview = (() => {
     if (!drag?.moved || !drag.target || drag.target.kind === 'reorder') return null
@@ -383,58 +430,73 @@ export function PaneTabs({ pane, onClosePane }: { pane: PaneId; onClosePane?: ()
         </div>
       ) : null}
       {menu ? (
-        <div className="pane-menu" style={{ left: menu.x, top: menu.y }}>
-          <button
+        <div
+          className="pane-menu"
+          ref={menuRef}
+          style={{
+            left: menuPos?.left ?? menu.x,
+            top: menuPos?.top ?? menu.y,
+            visibility: menuPos ? 'visible' : 'hidden',
+          }}
+        >
+          <MenuItem
+            label="在右侧分屏"
             onClick={() => {
               setMenu(null)
               void useWeft.getState().openInSplit(menu.path, 'right')
             }}
-          >
-            在右侧分屏
-          </button>
-          <button
+          />
+          <MenuItem
+            label="在下方分屏"
             onClick={() => {
               setMenu(null)
               void useWeft.getState().openInSplit(menu.path, 'down')
             }}
-          >
-            在下方分屏
-          </button>
-          <button
+          />
+          <MenuItem
+            label="在左侧分屏"
             disabled={paneCount >= MAX_PANES}
             onClick={() => {
               setMenu(null)
               void useWeft.getState().openInSplit(menu.path, 'left')
             }}
-          >
-            在左侧分屏
-          </button>
-          <button
+          />
+          <MenuItem
+            label="在上方分屏"
             disabled={paneCount >= MAX_PANES}
             onClick={() => {
               setMenu(null)
               void useWeft.getState().openInSplit(menu.path, 'up')
             }}
-          >
-            在上方分屏
-          </button>
+          />
           <div className="pane-menu__sep" />
-          <button
+          <MenuItem
+            label="关闭标签"
+            hint={closeAccel}
             onClick={() => {
               setMenu(null)
               void useWeft.getState().closeDoc(menu.path)
             }}
-          >
-            关闭标签
-          </button>
-          <button
+          />
+          {/* 目标数量为 0 时置灰而不是隐藏：VS Code / Chrome 是隐藏的，
+              但那会让人以为没这个功能（单标签右键时整片新项凭空消失） */}
+          <MenuItem label="关闭其他标签" disabled={!otherDocs.length} onClick={() => closeThese(otherDocs)} />
+          <MenuItem label="关闭左侧标签" disabled={!leftDocs.length} onClick={() => closeThese(leftDocs)} />
+          <MenuItem label="关闭右侧标签" disabled={!rightDocs.length} onClick={() => closeThese(rightDocs)} />
+          <MenuItem
+            label="关闭全部标签"
+            disabled={menuDocs.length < 2}
+            onClick={() => closeThese(menuDocs)}
+          />
+          <div className="pane-menu__sep" />
+          <MenuItem
+            label="关闭窗格"
+            disabled={paneCount < 2}
             onClick={() => {
               setMenu(null)
               useWeft.getState().closePane(menu.pane)
             }}
-          >
-            关闭窗格
-          </button>
+          />
         </div>
       ) : null}
     </>

@@ -21,6 +21,13 @@ const SECTIONS: { id: 'general' | 'markdown' | 'capture' | 'keymap'; label: stri
 
 type SectionId = (typeof SECTIONS)[number]['id']
 
+/** 打开文件夹时的默认行为：跟「记住选择，下次不再询问」写的是同一个设置 */
+const FOLDER_MODES: { value: 'ask' | 'this' | 'new'; label: string }[] = [
+  { value: 'ask', label: '每次询问' },
+  { value: 'this', label: '当前窗口' },
+  { value: 'new', label: '新窗口' },
+]
+
 const MARKDOWN_SHORTCUTS: { keys: string; desc: string }[] = [
   { keys: 'Ctrl + N', desc: '新建文档' },
   { keys: 'Ctrl + O', desc: '打开文件夹' },
@@ -256,6 +263,27 @@ export function SettingsDialog() {
                       onChange={(event) => void updateSettings({ fontSize: Number(event.target.value) })}
                     />
                     <span className="settings__pill">{settings.fontSize} px</span>
+                  </div>
+                </SettingsCard>
+
+                <SettingsCard
+                  title="打开文件夹"
+                  hint="勾选过「记住选择」之后，可以在这里改回来；新窗口打开时两个项目能并排对照。"
+                >
+                  <div className="settings__labeled">
+                    <span className="settings__labeled-title">打开方式</span>
+                    <div className="segmented segmented--settings">
+                      {FOLDER_MODES.map((item) => (
+                        <button
+                          key={item.value}
+                          type="button"
+                          className={settings.openFolderMode === item.value ? 'is-active' : ''}
+                          onClick={() => void updateSettings({ openFolderMode: item.value })}
+                        >
+                          {item.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </SettingsCard>
 

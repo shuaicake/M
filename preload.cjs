@@ -1,6 +1,6 @@
 'use strict'
 
-const { contextBridge, ipcRenderer } = require('electron')
+const { contextBridge, ipcRenderer, webUtils } = require('electron')
 
 const invoke = (channel, ...args) => ipcRenderer.invoke(channel, ...args)
 
@@ -52,9 +52,23 @@ contextBridge.exposeInMainWorld('weft', {
     },
     claimContextMenu: () => ipcRenderer.sendSync('editor:context-flag'),
     role: (name) => invoke('editor:role', name),
+    copyState: (has) => ipcRenderer.send('editor:copy-state', !!has),
+  },
+  file: {
+    /**
+     * 系统拖进来的 File 对象拿真实路径。
+     * Electron 32 起 `File.path` 被移除，官方推荐 webUtils.getPathForFile；
+     * 拿不到（比如剪贴板来的 File）时返回空串，调用方跳过即可。
+     */
+    pathForFile: (file) => {
+      try {
+        return webUtils.getPathForFile(file) || ''
+      } catch {
+        return ''
+      }
+    },
   },
   dialog: {
-    openFolderMode: () => invoke('dialog:open-folder-mode'),
     openFolder: () => invoke('dialog:openFolder'),
     openFile: () => invoke('dialog:openFile'),
     saveAs: (options) => invoke('dialog:saveAs', options),
