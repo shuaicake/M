@@ -73,6 +73,7 @@ DOM Selection  ←→  PM state.selection  ←→  crossDragSelection 快照
 - `placeCaretOnNearestLine(view, pm, x, y)` — 只修正坐标，不重写换算。点在行内直接 `return false` 零干预；y 在行外才移到最近行中线、x 不变重问 `posAtCoords`
 - `placeCaretInTableBlank(view, block, x, y)` — 表格 padding 区。**必须用可见 `th/td` 的包围盒**，不能用 `block.querySelector('table')`（块里有 0×0 的 table，会全判成"表格下方"）
 - `placeCaretFromBlankClick(view, host, x, y)` — 正文外的留白，末块下方 → 文档末尾
+- `placeCaretInCodeBlock(cm, x, y)` — 代码块四周留白（38px 工具行 / 块内 padding / 行尾右空带）。**y 在 `.cm-content` 之外时不能采信 `posAtCoords`**，见踩坑 7；先把 y 夹进内容区再问，x 原样传下去
 
 ---
 
@@ -90,6 +91,7 @@ DOM Selection  ←→  PM state.selection  ←→  crossDragSelection 快照
 3. 表格上下 padding：上方 → 首格行首，下方 → 末格行尾，左右 → 夹进该行
 4. 文档末尾下方留白：落到文档末尾（**不是**新建段落）
 5. 表格、代码块走各自分支，不进入 `placeCaretOnNearestLine`
+6. 代码块内留白（工具行 / padding / 行尾右）：垂直吸附最近行 + 水平就近。**点顶部工具行那条空白，光标落在第 1 行、与点击 x 对应的列**，不是永远列 0
 
 ---
 
@@ -114,6 +116,7 @@ DOM Selection  ←→  PM state.selection  ←→  crossDragSelection 快照
 4. **表格块里有 0×0 的 table**。`querySelector('table')` 拿到的是它，导致所有点都被判成"表格下方"。
 5. **`preventDefault` 不够，必须 `stopPropagation`**。PM 在 `view.dom` 冒泡阶段会拿原坐标再算一次，把设好的光标覆盖回行末。
 6. **块间距起拖会被拦截**。事件被阻止到达 PM，那里不能拖选。若改成 mouseup 再修正，光标会先跳行末再回来。
+7. **CM 的 `posAtCoords` 对内容区之外不返回 null，而是静默给首/末**。实测：块顶留白（y 在 `.cm-content` 上方）→ `0`；块底留白 → `doc.length`。它**不抛错也不返回 null**，所以任何「拿不到就兜底」的写法都发现不了，x 也一起丢掉 —— 表现就是点代码块顶部那条空白（语言名平时 `opacity:0`，整条看着就是空的）光标跳到第 1 行行首。判据必须自己算：`y` 落在 `contentDOM` 矩形内才采信结果，否则把 y 夹到 `rect.top + 1` / `rect.bottom - 1` 再问一次。
 
 ---
 
@@ -126,13 +129,14 @@ DOM Selection  ←→  PM state.selection  ←→  crossDragSelection 快照
 | `blank-probe.cjs` | 点正文外空白，光标落点 |
 | `drag-probe.cjs` | 跨代码块拖选，anchor 不被改写、块整块纳入 |
 | `cm-out-probe.cjs` | 从代码块里往外拖 |
+| `code-blank-probe.cjs` | 代码块四周留白（工具行 / 块底 / 行尾右）落点。`PROBE_DEV=1` 走 vite（能读 `__weftView` 的选区类型），`PROBE_ELECTRON=1` 走本地 `dist` 生产路径，默认走 `release/win-unpacked` |
 | `table-probe.cjs` | 表格/空白处选取诊断 |
 | `table-probe2.cjs` | 表格拖选「钳制」诊断，区分浏览器钳制还是有人重写选区 |
 | `handle-probe.cjs` | 六点手柄跟随手感，看 top 是否连续 |
 | `focus-stack-probe.cjs` | 谁在拖选过程中抢焦点，打印 focusin 调用栈 |
 | `shot.cjs` | 截图 |
 
-夹具在 `scripts/fixtures/`：`cm-out.md`、`drag-test.md`、`handle-test.md`、`table-probe.md`、`user-table.md`。
+夹具在 `scripts/fixtures/`：`cm-out.md`、`drag-test.md`、`handle-test.md`、`table-probe.md`、`user-table.md`、`code-blur.md`。
 
 ---
 

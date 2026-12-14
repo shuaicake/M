@@ -74,6 +74,7 @@ import {
   freezeProseSelectionSync,
   hasCrossBlockDragSelection,
   placeCaretFromBlankClick,
+  placeCaretInCodeBlock,
   placeCaretInTableBlank,
   placeCaretOnNearestLine,
   refreshCrossBlockSelectionHead,
@@ -2275,6 +2276,21 @@ export function WysiwygEditor({
          */
         const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
         if (view?.state) {
+          /**
+           * 焦点还在代码块里、点的却是代码块外面时，PM 的 mousedown 不会生效。
+           *
+           * 实测焦点轨迹：`focusout .cm-content → focusin .ProseMirror → focusout .ProseMirror
+           * → focusin .cm-content`。浏览器先把焦点交给正文，紧接着代码块 node view 的
+           * `selectNode()` 调 `cm.focus()` 又抢了回去 —— 它的 `stopEvent()` 恒为 true，
+           * PM 拿不到这次点击，选区就停在代码块里，表现成「点外面没反应 / 光标留在代码块底部」。
+           *
+           * 提前把焦点交给 PM，mousedown 就能正常落点。点在代码块内部时不能碰，否则 CM 失焦。
+           */
+          const insideCodeBlock = target instanceof Element && !!target.closest('.milkdown-code-block')
+          /** preventScroll 必须带上：默认 focus 会把代码块滚进视口，页面一移动，PM 随后按原坐标落点就会偏到别的块 */
+          if (!insideCodeBlock && document.activeElement !== view.dom) {
+            view.dom.focus({ preventScroll: true })
+          }
           unfreezeProseSelectionSync()
           if (placeCaretOnNearestLine(view, pm, event.clientX, event.clientY)) {
             event.preventDefault()
@@ -2864,15 +2880,10 @@ export function WysiwygEditor({
       const cmRoot = block.querySelector('.cm-editor') as HTMLElement | null
       const cm = cmRoot ? EditorView.findFromDOM(cmRoot) : null
       if (!cm) return
-      const pos = cm.posAtCoords({ x: event.clientX, y: event.clientY })
+      /** 留白不在 .cm-content 里，CM 的 posAtCoords 给 null；换算交给 placeCaretInCodeBlock */
+      if (!placeCaretInCodeBlock(cm, event.clientX, event.clientY)) return
       event.preventDefault()
       event.stopPropagation()
-      if (pos != null) cm.dispatch({ selection: { anchor: pos } })
-      else {
-        const content = cm.contentDOM.getBoundingClientRect()
-        cm.dispatch({ selection: { anchor: event.clientY > content.bottom ? cm.state.doc.length : 0 } })
-      }
-      cm.focus()
     }
 
     const onCodeBlockDblClick = (event: MouseEvent) => {

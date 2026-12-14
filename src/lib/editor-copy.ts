@@ -1131,6 +1131,17 @@ export function placeCaretOnNearestLine(
     return false
   }
 
+  /**
+   * 点落在原子块（代码块 / 表格 / 图片 / 分隔线）身上时一律放行。
+   * 这些块里没有「文本行」的概念，y 必然不在任何行内，会被下面的逻辑误判成
+   * 「块间空隙」，然后把光标抢到上方最近的段落——代码块因此点不进去。
+   */
+  for (const el of root.children) {
+    if (!(el instanceof HTMLElement) || TEXT_BLOCK_TAGS.has(el.tagName)) continue
+    const rect = el.getBoundingClientRect()
+    if (rect.height > 0 && y >= rect.top - 1 && y <= rect.bottom + 1) return false
+  }
+
   const blocks = [...root.children].filter(
     (el): el is HTMLElement => el instanceof HTMLElement && TEXT_BLOCK_TAGS.has(el.tagName)
   )
@@ -1242,5 +1253,29 @@ export function placeCaretInTableBlank(
 
   if (pos == null) return false
   return setCaret(view, pos)
+}
+
+/**
+ * 点在代码块四周的留白上（38px 工具行、块内 padding、行尾右边的空带）。
+ *
+ * 这些坐标不在 `.cm-content` 里。实测 CM 的 `posAtCoords` 对内容区之外**不返回 null**，
+ * 而是静默给出首 / 末：y 在内容区上方 → 0（点块顶那条空白光标就跳到第 1 行行首，
+ * 语言名平时 opacity:0，整条看着就是空的，所以像「点了空白跑到最前面」），
+ * 下方 → 文档末尾。x 也一并丢掉。
+ *
+ * 所以这里不采信区外的结果：y 夹进内容区（= 吸附最近一行）再问一次，x 原样传下去，
+ * 让 CM 自己算行内第几列 —— 与正文段落那套「垂直吸附 + 水平就近」一致。
+ * 内容区高度为 0（CM 被隐藏 / 预览态）时不动选区，免得往看不见的编辑器里塞位置。
+ */
+export function placeCaretInCodeBlock(cm: CMView, x: number, y: number): boolean {
+  const rect = cm.contentDOM.getBoundingClientRect()
+  if (rect.height <= 0) return false
+  const inside = y >= rect.top - 1 && y <= rect.bottom + 1
+  const cy = Math.min(Math.max(y, rect.top + 1), rect.bottom - 1)
+  const pos = cm.posAtCoords({ x, y: inside ? y : cy })
+  if (pos == null) return false
+  cm.dispatch({ selection: { anchor: pos } })
+  cm.focus()
+  return true
 }
 
