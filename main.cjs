@@ -96,32 +96,6 @@ async function applyLaunchSettings(settings) {
   return settings
 }
 
-function fileFromArgs(argv) {
-  for (const arg of argv.slice(1)) {
-    if (!arg || arg.startsWith('-') || arg === '.') continue
-    if (/\.(md|markdown|mdown|mkd|mdx|txt)$/i.test(arg)) return path.resolve(arg)
-  }
-  return null
-}
-
-launchFile = fileFromArgs(process.argv)
-
-/** 正文右键由页面自己画菜单，系统菜单让开这一下。 */
-let skipEditorMenu = false
-ipcMain.on('editor:context-flag', (event) => {
-  skipEditorMenu = true
-  event.returnValue = 1
-  setTimeout(() => {
-    skipEditorMenu = false
-  }, 500)
-})
-
-const IGNORED_DIRS = new Set([
-  'node_modules', '.git', '.svn', '.hg', '.idea', '.vscode',
-  'dist', 'out', 'build', '.next', '.cache', '__pycache__',
-  '.obsidian', '.trash', '.DS_Store',
-])
-
 const MD_EXT = new Set(['.md', '.markdown', '.mdown', '.mkd', '.txt', '.mdx'])
 
 /** 与 src/lib/file-kinds.ts 保持一致：代码 / 纯文本文件也允许出现在树和搜索结果里 */
@@ -143,6 +117,46 @@ function isOpenableFile(fileName) {
   }
   return /^dockerfile(\.[\w-]+)?$/i.test(fileName)
 }
+
+/**
+ * 从 argv 里挑出要打开的文件。
+ *
+ * 这里不能只认 Markdown：资源管理器双击 / 「打开方式」走的都是这条路
+ * （首次启动取 launchFile，已在运行则经 second-instance 转发），
+ * 白名单只放 md/txt 的时候，双击 .sql 会静默无效 —— 窗口弹出来但什么都不打开。
+ */
+function fileFromArgs(argv) {
+  for (const arg of argv.slice(1)) {
+    if (!arg || arg.startsWith('-') || arg === '.') continue
+    if (!isOpenableFile(path.basename(arg))) continue
+    const full = path.resolve(arg)
+    try {
+      if (!fs.statSync(full).isFile()) continue
+    } catch {
+      continue
+    }
+    return full
+  }
+  return null
+}
+
+launchFile = fileFromArgs(process.argv)
+
+/** 正文右键由页面自己画菜单，系统菜单让开这一下。 */
+let skipEditorMenu = false
+ipcMain.on('editor:context-flag', (event) => {
+  skipEditorMenu = true
+  event.returnValue = 1
+  setTimeout(() => {
+    skipEditorMenu = false
+  }, 500)
+})
+
+const IGNORED_DIRS = new Set([
+  'node_modules', '.git', '.svn', '.hg', '.idea', '.vscode',
+  'dist', 'out', 'build', '.next', '.cache', '__pycache__',
+  '.obsidian', '.trash', '.DS_Store',
+])
 
 const settingsPath = () => path.join(app.getPath('userData'), 'settings.json')
 
@@ -621,13 +635,18 @@ function registerIpc() {
   })
 
   ipcMain.handle('dialog:openFile', async (event) => {
+    /**
+     * Windows 原生对话框默认选中第一个过滤项。以前第一项是 Markdown，
+     * 于是桌面上只躺着 .sql 时整个列表是空的 —— 用户以为「找不到文件」。
+     * 第一项放「支持的文件」（Markdown + 代码/纯文本），覆盖 M 能打开的全部类型。
+     */
     const result = await dialog.showOpenDialog(windowOf(event), {
       title: '打开文件',
       properties: ['openFile', 'multiSelections'],
-      // Windows 原生对话框默认选中第一个过滤项，放「所有文件」避免代码/文本文件被过滤掉选不了
       filters: [
-        { name: '所有文件', extensions: ['*'] },
+        { name: '支持的文件', extensions: [...OPENABLE_EXT].map((ext) => ext.slice(1)) },
         { name: 'Markdown', extensions: ['md', 'markdown', 'mdx', 'mdown', 'mkd', 'txt'] },
+        { name: '所有文件', extensions: ['*'] },
       ],
     })
     if (result.canceled) return []
