@@ -13,14 +13,25 @@ const output = spawnSync(process.execPath, [path.join(__dirname, 'prep-release-o
   encoding: 'utf8',
 }).stdout.trim()
 
+/**
+ * 默认只打安装包（nsis）。
+ *
+ * 两个 target 各自把同一份 239MB 的 win-unpacked 独立压一遍，压缩速度约 2.2MB/s，
+ * 一遍 110 秒 —— 全打就是 220 秒白等，而绝大多数时候只需要其中一个。
+ * 要便携版显式 `--target=portable`，两个都要 `--target=all`。
+ */
+const targetArg = (process.argv.find((a) => a.startsWith('--target=')) || '').slice('--target='.length)
 const args = ['electron-builder', '--win']
+// --dir 只产目录，和安装包 target 互斥；显式给 target 时按需只打一个
 if (dirOnly) args.push('--dir')
+else if (targetArg === 'nsis' || targetArg === 'portable') args.push(targetArg)
 if (output && output !== path.join(root, 'release')) {
   const rel = path.relative(root, output).replace(/\\/g, '/')
   args.push(`-c.directories.output=${rel}`)
 }
 
-// 打包产物只保留最终的 exe：调试产物、差分更新索引和中间解包目录都不留在 release 里。
+// 打包后清掉调试产物、差分更新索引和打包前的旧副本；win-unpacked 本体保留
+// （.md 关联指向它，双击即可跑最新代码）。
 // 目录被占用（应用未退出、杀毒扫描）时跳过即可，不影响打包结果。
 function removeQuiet(target) {
   try {
@@ -36,9 +47,10 @@ function cleanupRelease(dir) {
     removeQuiet(path.join(dir, name))
   }
   for (const name of fs.readdirSync(dir)) {
+    // win-unpacked 本体要留着：.md 关联指向它，用户靠它双击直接跑最新代码
     if (
       name.endsWith('.blockmap') ||
-      name.startsWith('win-unpacked') ||
+      name.startsWith('win-unpacked.stale-') ||
       name.startsWith('build-')
     ) {
       removeQuiet(path.join(dir, name))

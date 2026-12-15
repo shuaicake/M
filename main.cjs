@@ -950,10 +950,13 @@ function assocTargetExe() {
   const portable = process.env.PORTABLE_EXECUTABLE_FILE
   if (portable && fs.existsSync(portable)) return portable
   /**
-   * `release\win-unpacked` 只是打包的中间产物，每次打包都会被整体改名挪走。
-   * 把它的路径写进关联，等于下次打包后双击 .md 直接打不开 —— 这种目录版启动时不要碰关联。
+   * 目录版（`release\win-unpacked\m.exe`）也写进关联。
+   *
+   * 它每次打包会被整体改名挪走再重建，但**最终路径不变**，所以关联长期有效；
+   * 代价只是打包那 2~5 秒窗口内双击会失败，而打包时本来也不该用。
+   * 指向它才能让「双击 .md」直接跑最新代码 —— 不用装包，也不用碰 portable
+   * （portable 每次启动都要解压 239MB 到新的 %TEMP% 随机目录，那是双击慢的真因）。
    */
-  if (/[\\/]win-unpacked[\\/]/i.test(process.execPath)) return null
   return process.execPath
 }
 
