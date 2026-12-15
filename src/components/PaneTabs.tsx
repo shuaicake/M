@@ -368,6 +368,10 @@ export function PaneTabs({ pane, onClosePane }: { pane: PaneId; onClosePane?: ()
                 return
               }
               activateDoc(doc.path)
+              // 折中：侧栏开着才联动到文件树（会切到「文件」并展开定位）；
+              // 侧栏收起时不打扰，只切换文档
+              const state = useWeft.getState()
+              if (state.sidebarOpen) void state.revealInTree(doc.path)
             }}
             onContextMenu={(event) => {
               event.preventDefault()

@@ -51,7 +51,7 @@ export function TitleBar() {
         <button
           className="titlebar__crumb"
           title={rootPath ?? '打开文件夹'}
-          onClick={() => (rootPath ? revealInTree(rootPath) : void openFolder())}
+          onClick={() => (rootPath ? void revealInTree(rootPath) : void openFolder())}
         >
           {folderName}
         </button>
@@ -62,7 +62,7 @@ export function TitleBar() {
               <button
                 className="titlebar__crumb is-current"
                 title={crumb.full}
-                onClick={() => revealInTree(crumb.full)}
+                onClick={() => void revealInTree(crumb.full)}
               >
                 {crumb.name}
                 {active?.dirty ? ' •' : ''}
@@ -71,7 +71,7 @@ export function TitleBar() {
               <button
                 className="titlebar__crumb"
                 title={crumb.full}
-                onClick={() => revealInTree(crumb.full)}
+                onClick={() => void revealInTree(crumb.full)}
               >
                 {crumb.name}
               </button>

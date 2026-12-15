@@ -321,7 +321,8 @@ interface WeftState {
   deleteNode: (path: string) => Promise<void>
   toggleExpanded: (path: string) => void
   expandDirChildren: (path: string) => Promise<void>
-  revealInTree: (path: string) => void
+  /** 在文件树里展开并定位到该路径；侧栏收起时也会打开 */
+  revealInTree: (path: string) => Promise<void>
   setSidebarTab: (tab: SidebarTab) => void
   openFind: (query?: string, replace?: boolean) => void
   setFindReplace: (open: boolean) => void
@@ -1147,29 +1148,74 @@ export const useWeft = create<WeftState>((set, get) => ({
     }
   },
 
-  revealInTree(path) {
+  async revealInTree(path) {
     const root = get().rootPath
+    if (!root) return
+    const norm = (value: string) => value.replace(/\//g, '\\').toLowerCase()
+    const rootKey = norm(root)
+    const targetKey = norm(path)
+    if (targetKey !== rootKey && !targetKey.startsWith(`${rootKey}\\`)) return
+
     const expanded: Record<string, boolean> = { ...get().expanded }
-    if (root && path.toLowerCase().startsWith(root.toLowerCase())) {
-      expanded[root] = true
-      const parts = path.slice(root.length).split(/[\\/]/).filter(Boolean)
-      let cursor = root
-      for (const part of parts.slice(0, -1)) {
-        cursor = `${cursor}\\${part}`
-        expanded[cursor] = true
-      }
+    expanded[root] = true
+
+    // 目标路径上每一级目录（不含文件本身），从根往下
+    const parts = path.slice(root.length).split(/[\\/]/).filter(Boolean)
+    const dirs: string[] = [root]
+    let cursor = root
+    for (const part of parts.slice(0, -1)) {
+      cursor = `${cursor}\\${part}`
+      dirs.push(cursor)
+      expanded[cursor] = true
     }
+
     set({ expanded, sidebarTab: 'files', sidebarOpen: true })
     patchSettingsSafe({ sidebarTab: 'files', sidebarOpen: true })
-    window.setTimeout(() => {
-      const row = document.querySelector<HTMLElement>(`[data-tree-path="${CSS.escape(path)}"]`)
-      if (!row) return
+    if (targetKey === rootKey) return
+
+    // 逐级展开：文件树只预读两层，更深的目录是 shallow（children 为空），
+    // 只改 expanded 会展开出一个空文件夹。所以先把路径上的浅层目录补读出来。
+    for (const dir of dirs) {
+      const current = get().tree
+      const node = current ? findTreeNode(current, dir) : null
+      if (!node || node.type !== 'dir') break
+      // expanded 的 key 必须和 FileTree 读的 node.path 完全一致（大小写敏感匹配）
+      if (node.path !== dir) {
+        set((state) => ({ expanded: { ...state.expanded, [node.path]: true } }))
+      }
+      if (!node.shallow) continue
+      try {
+        const loaded = await bridge.fs.readTree(node.path, 64)
+        const latest = get().tree
+        if (latest) set({ tree: patchTreeDir(latest, node.path, loaded) })
+      } catch {
+        break
+      }
+    }
+
+    // 子树加载是异步的，等目标行真的渲染出来再滚动 + 高亮。
+    // 不用 requestAnimationFrame：窗口被遮挡时 Electron 会把它暂停，回调根本不跑。
+    const deadline = Date.now() + 2500
+    const findRow = () => {
+      const rows = document.querySelectorAll<HTMLElement>('[data-tree-path]')
+      for (const row of rows) {
+        if (norm(row.dataset.treePath || '') === targetKey) return row
+      }
+      return null
+    }
+    const settle = () => {
+      const row = findRow()
+      if (!row) {
+        if (Date.now() < deadline) window.setTimeout(settle, 40)
+        return
+      }
       row.scrollIntoView({ block: 'center', behavior: 'smooth' })
       row.classList.remove('is-flash')
       void row.offsetWidth
       row.classList.add('is-flash')
       window.setTimeout(() => row.classList.remove('is-flash'), 1400)
-    }, 120)
+    }
+    window.setTimeout(settle, 0)
   },
 
   setSidebarTab(tab) {
