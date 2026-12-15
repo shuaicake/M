@@ -208,18 +208,28 @@ async function readSettings() {
   }
 }
 
-async function patchSettings(patch) {
-  const current = await readSettings()
-  const next = { ...current, ...patch }
-  try {
-    await fsp.mkdir(path.dirname(settingsPath()), { recursive: true })
-    const tmp = `${settingsPath()}.tmp`
-    await fsp.writeFile(tmp, JSON.stringify(next, null, 2), 'utf8')
-    await fsp.rename(tmp, settingsPath())
-  } catch (err) {
-    console.error('[weft] failed to persist settings', err)
+/**
+ * 串行化设置写入：打开文件时 openFile（记最近文件）和 loadFolder（记最近文件夹）
+ * 会几乎同时发起 settings:set，并发读旧文件再各自 rename 会互相覆盖或撞同一个 .tmp。
+ */
+let settingsWriteQueue = Promise.resolve()
+function patchSettings(patch) {
+  const run = async () => {
+    const current = await readSettings()
+    const next = { ...current, ...patch }
+    try {
+      await fsp.mkdir(path.dirname(settingsPath()), { recursive: true })
+      const tmp = `${settingsPath()}.tmp`
+      await fsp.writeFile(tmp, JSON.stringify(next, null, 2), 'utf8')
+      await fsp.rename(tmp, settingsPath())
+    } catch (err) {
+      console.error('[weft] failed to persist settings', err)
+    }
+    return next
   }
-  return next
+  const task = settingsWriteQueue.then(run, run)
+  settingsWriteQueue = task.catch(() => {})
+  return task
 }
 
 /** 把 dataURL 图片写入文档图片目录，返回可直接写进 Markdown 的地址 */
@@ -1004,16 +1014,19 @@ if (!gotLock) {
 } else {
   app.on('second-instance', (_event, argv) => {
     const file = fileFromArgs(argv)
-    if (file) {
-      launchFile = file
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('app:open-file', file)
-      }
-    }
+    const target = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null
+    // 已有主窗口就直接发给它；没有则留给新建窗口启动后通过 takeOpenFile 取走
+    if (file && !target) launchFile = file
+    // 先把窗口亮出来唤醒渲染进程（藏在托盘时渲染进程是被节流的），再发打开文件的 IPC，
+    // 反过来会让窗口的显示被前面排队的打开流程拖慢。
     showMain()
+    if (file && target) target.webContents.send('app:open-file', file)
   })
 
   app.whenReady().then(async () => {
+    // 与 electron-builder 的 appId 对齐，让任务栏把目录版 / 安装版认成同一个应用
+    // （否则从 win-unpacked 直接启动时 AUMID 退回 exe 路径，任务栏分组和标题/图标对不上）
+    if (process.platform === 'win32') app.setAppUserModelId('com.miao.m')
     Menu.setApplicationMenu(null)
     registerIpc()
     // 先把窗口立起来，托盘 / 迁移 / 开机自启这些都不该挡在首屏前面

@@ -1026,6 +1026,8 @@ function setVisualBlockSourceEditing(block: HTMLElement, editing: boolean) {
       toggle.click()
     }
     host?.classList.remove('hidden')
+    // 代码块平时是静态块；切到源码编辑要先让内层 CM 可编辑，focus 才会生效
+    block.dispatchEvent(new CustomEvent('weft-enable-code-edit', { bubbles: true }))
     window.requestAnimationFrame(() => {
       block.querySelector<HTMLElement>('.cm-content')?.focus()
     })

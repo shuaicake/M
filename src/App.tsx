@@ -24,6 +24,7 @@ import { bridge } from './lib/bridge'
 import { matchesAction } from './lib/keymap'
 import { installOverlayScrollbars } from './lib/overlay-scrollbar'
 import { extractHeadings } from './lib/text'
+import { clearDocHistory } from './lib/doc-history'
 import type { DocTab, EditorMode, PaneId, PaneNode } from './types'
 import { OutlineScrollSpy } from './components/OutlineScrollSpy'
 
@@ -327,6 +328,8 @@ export default function App() {
           state.showToast('文件已在外部修改，保存前请先确认', 'error')
           return
         }
+        // 磁盘内容被外部改掉：旧撤销历史不再对应当前内容，作废
+        clearDocHistory(doc.path)
         useWeft.setState((current) => ({
           docs: current.docs.map((item) =>
             item.path === doc.path
@@ -360,10 +363,17 @@ export default function App() {
       const state = useWeft.getState()
       const dir = file.replace(/[\\/][^\\/]*$/, '')
       const root = state.rootPath
-      if (!root || !file.toLowerCase().startsWith(root.toLowerCase())) {
-        await state.loadFolder(dir)
+      const needsFolder = !root || !file.toLowerCase().startsWith(root.toLowerCase())
+      // 打开文件不等目录扫描：大文件夹的 readTree(两层) 可能要好几百毫秒到几秒，
+      // 先把文件读上屏，文件树在后台加载完再展开到该文件。
+      const opening = state.openFile(file)
+      if (needsFolder) {
+        void state
+          .loadFolder(dir)
+          .then(() => useWeft.getState().syncTreeToPath(file))
+          .catch(() => {})
       }
-      await state.openFile(file)
+      await opening
     }
     void bridge.app.takeOpenFile().then((file) => {
       if (file) void openFromShell(file)

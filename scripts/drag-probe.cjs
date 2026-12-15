@@ -9,7 +9,9 @@ const fs = require('node:fs')
 const os = require('node:os')
 
 const ROOT = path.resolve(__dirname, '..')
-const MD = path.join(__dirname, 'fixtures', 'drag-test.md')
+const WORK = path.join(os.tmpdir(), 'weft-drag-fixture')
+const SRC_MD = path.join(__dirname, 'fixtures', 'drag-test.md')
+const MD = path.join(WORK, 'drag-test.md')
 const PROFILE = path.join(os.tmpdir(), 'weft-drag-probe')
 const PORT = 9333
 
@@ -218,7 +220,11 @@ const STATE = `(() => {
 })()`
 
 async function main() {
+  fs.rmSync(PROFILE, { recursive: true, force: true })
   fs.mkdirSync(PROFILE, { recursive: true })
+  fs.rmSync(WORK, { recursive: true, force: true })
+  fs.mkdirSync(WORK, { recursive: true })
+  fs.copyFileSync(SRC_MD, MD)
   const electron = require(path.join(ROOT, 'node_modules', 'electron'))
   const child = spawn(
     electron,

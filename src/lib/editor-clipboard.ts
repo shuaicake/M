@@ -1,7 +1,14 @@
 import { EditorView as CMView } from '@codemirror/view'
 import type { EditorView as ProseView } from '@milkdown/kit/prose/view'
 import { getMarkdown, insert } from '@milkdown/kit/utils'
-import { gatherLiveCopyText, copyTextForRange, codeBlockPos } from './editor-copy'
+import {
+  gatherLiveCopyText,
+  copyTextForRange,
+  codeBlockPos,
+  hasHeldDragSelection,
+  heldSelectionHtml,
+  heldSelectionText,
+} from './editor-copy'
 import { bridge } from './bridge'
 
 /**
@@ -150,6 +157,76 @@ async function readClipboardText(): Promise<string> {
   }
 }
 
+/** 写剪贴板但保住当前 DOM 选区（冻结的跨块 / 整格选区复制时不能被临时 textarea 冲掉） */
+async function writeClipboardKeepingSelection(text: string, html?: string | null): Promise<boolean> {
+  const sel = document.getSelection()
+  const ranges: Range[] = []
+  if (sel) {
+    for (let i = 0; i < sel.rangeCount; i += 1) ranges.push(sel.getRangeAt(i).cloneRange())
+  }
+  const restore = () => {
+    const s = document.getSelection()
+    if (!s || !ranges.length) return
+    s.removeAllRanges()
+    ranges.forEach((r) => s.addRange(r))
+  }
+  let ok = false
+  if (html && navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
+    try {
+      await navigator.clipboard.write([
+        new ClipboardItem({
+          'text/plain': new Blob([text], { type: 'text/plain' }),
+          'text/html': new Blob([html], { type: 'text/html' }),
+        }),
+      ])
+      ok = true
+    } catch {
+      ok = false
+    }
+  }
+  if (!ok && html) {
+    // 降级：用隐藏 contenteditable 承载 HTML，聚焦后走浏览器原生 copy（同时带 text/html 与 text/plain）
+    const prevActive = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const holder = document.createElement('div')
+    holder.contentEditable = 'true'
+    holder.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;pointer-events:none'
+    holder.innerHTML = html
+    document.body.appendChild(holder)
+    holder.focus({ preventScroll: true })
+    const range = document.createRange()
+    range.selectNodeContents(holder)
+    const s = document.getSelection()
+    if (s) {
+      s.removeAllRanges()
+      s.addRange(range)
+    }
+    try {
+      ok = document.execCommand('copy')
+    } catch {
+      ok = false
+    }
+    holder.remove()
+    if (prevActive && prevActive.isConnected) prevActive.focus({ preventScroll: true })
+  }
+  if (!ok) {
+    try {
+      ok = legacyCopyText(text)
+    } catch {
+      ok = false
+    }
+  }
+  if (!ok) {
+    try {
+      await navigator.clipboard.writeText(text)
+      ok = true
+    } catch {
+      ok = false
+    }
+  }
+  restore()
+  return ok
+}
+
 export function focusedCodeMirror(host?: HTMLElement | null): CMView | null {
   const active = document.activeElement
   if (!active) return null
@@ -194,6 +271,15 @@ export async function performEditorCopy(options: {
 }): Promise<boolean> {
   const cm = options.cmView ?? null
   const view = options.proseView ?? null
+  /**
+   * 冻结的跨块 / 整格选区：PM 的 state.selection 还是拖选前的旧值，走 view.focus() +
+   * 原生 copy 会被 selectionToDOM 用旧选区覆盖（右键后只剩点中的那个格子）。直接按快照取文本。
+   */
+  if (view && hasHeldDragSelection(view)) {
+    const text = heldSelectionText(view)
+    if (!text) return false
+    return writeClipboardKeepingSelection(text, heldSelectionHtml(view))
+  }
   const hasSelection = cm
     ? !cm.state.selection.main.empty
     : !!view && !view.state.selection.empty

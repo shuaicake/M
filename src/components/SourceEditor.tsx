@@ -7,6 +7,8 @@ import { detectCmMenuActive, runCmMenuAction } from '../lib/cm/menu-actions'
 import { DIAGRAM_PRESETS } from '../lib/diagrams'
 import { markdownLinkAt, openMarkdownLink } from '../lib/link-open'
 import { EditorMenu, type EditorAction } from './EditorMenu'
+import { NameDialog } from './NameDialog'
+import { redoMarkdownDoc, undoMarkdownDoc } from '../lib/doc-history-actions'
 import { diffLineHunks } from '../lib/markdown-patch'
 import { onEditorSelectionEnd, shouldPauseEditorSync } from '../lib/selection-guard'
 import type { JumpHit } from '../lib/jump'
@@ -186,6 +188,29 @@ export function SourceEditor({ path, markdown, onChange }: Props) {
   }, [scheduleEnsureScrollMap])
 
   const [menu, setMenu] = useState<{ x: number; y: number; active: EditorAction[] } | null>(null)
+  const [linkDialog, setLinkDialog] = useState<{ label: string; apply: (href: string) => void } | null>(null)
+
+  // 源码模式的撤销 / 重做走应用层统一 Markdown 历史（与正文模式共用一套），
+  // 不再使用 CodeMirror 自己的历史栈；始终吞掉按键，避免落回旧历史。
+  useEffect(() => {
+    const host = hostRef.current
+    if (!host) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return
+      const key = event.key.toLowerCase()
+      const isUndo = key === 'z' && !event.shiftKey
+      const isRedo = (key === 'z' && event.shiftKey) || (key === 'y' && !event.shiftKey)
+      if (!isUndo && !isRedo) return
+      const target = event.target
+      if (target instanceof HTMLElement && target.closest('input, textarea')) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (isUndo) undoMarkdownDoc(pathRef.current)
+      else redoMarkdownDoc(pathRef.current)
+    }
+    host.addEventListener('keydown', onKeyDown, true)
+    return () => host.removeEventListener('keydown', onKeyDown, true)
+  }, [])
 
   useEffect(() => {
     const host = hostRef.current
@@ -222,7 +247,11 @@ export function SourceEditor({ path, markdown, onChange }: Props) {
   const runMenuAction = (action: EditorAction) => {
     const view = viewRef.current
     if (!view) return
-    runCmMenuAction(view, action, pathRef.current)
+    // 源码模式的右键菜单是一次性菜单：动作点完就收起，链接动作交给站内输入框
+    setMenu(null)
+    runCmMenuAction(view, action, pathRef.current, {
+      requestLink: (request) => setLinkDialog(request),
+    })
   }
 
   useEffect(() => {
@@ -492,6 +521,19 @@ export function SourceEditor({ path, markdown, onChange }: Props) {
           active={menu.active}
           onClose={() => setMenu(null)}
           onAction={runMenuAction}
+        />
+      ) : null}
+      {linkDialog ? (
+        <NameDialog
+          title={`链接地址（${linkDialog.label}）`}
+          placeholder="https://"
+          defaultValue="https://"
+          confirmText="添加链接"
+          onCancel={() => setLinkDialog(null)}
+          onConfirm={(href) => {
+            linkDialog.apply(href)
+            setLinkDialog(null)
+          }}
         />
       ) : null}
     </div>

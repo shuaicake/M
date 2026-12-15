@@ -634,6 +634,13 @@
   color: inherit;
 }
 
+/* 非聚焦的代码块是静态块：允许浏览器原生选区把整块一起染上（跨块拖选时才能看到选中了它） */
+.milkdown .milkdown-code-block .cm-editor:not(.cm-focused) .cm-content[contenteditable='false']::selection,
+.milkdown .milkdown-code-block .cm-editor:not(.cm-focused) .cm-content[contenteditable='false'] ::selection {
+  background: var(--code-selection) !important;
+  color: inherit !important;
+}
+
 .milkdown .milkdown-code-block .cm-editor:not(.cm-focused) .cm-selectionBackground {
   background: transparent !important;
 }
@@ -1453,6 +1460,70 @@
   margin: 1.2em 0;
 }
 
+/* 行内公式编辑浮层：源码 input 紧凑排版，与确认按钮同行对齐 */
+.editor-page .milkdown .milkdown-latex-inline-edit {
+  padding: 5px 6px 5px 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--panel) 94%, transparent);
+  box-shadow: var(--shadow-2);
+  backdrop-filter: blur(14px);
+  z-index: 100;
+}
+
+.editor-page .milkdown .milkdown-latex-inline-edit .container {
+  align-items: center;
+  gap: 6px;
+}
+
+.editor-page .milkdown .milkdown-latex-inline-edit .weft-math-input {
+  flex: 0 1 auto;
+  min-width: 180px;
+  max-width: 360px;
+  width: auto;
+  field-sizing: content;
+  height: 26px;
+  padding: 0 2px;
+  border: 0;
+  outline: none;
+  background: transparent;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.55;
+  letter-spacing: 0;
+  color: var(--text);
+  caret-color: var(--accent);
+}
+
+.editor-page .milkdown .milkdown-latex-inline-edit .weft-math-input::selection {
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
+}
+
+.editor-page .milkdown .milkdown-latex-inline-edit .container button {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  color: var(--accent);
+  background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
+  transition:
+    background var(--fast),
+    border-color var(--fast);
+}
+
+.editor-page .milkdown .milkdown-latex-inline-edit .container button:hover {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+.editor-page .milkdown .milkdown-latex-inline-edit .container button svg {
+  width: 15px;
+  height: 15px;
+}
+
 /* ---------- 占位符 ---------- */
 
 .milkdown .ProseMirror .crepe-placeholder::before {
@@ -2209,6 +2280,11 @@
   line-height: 1.68;
 }
 
+/* 表格拖选落在表外的那段文字：Chrome 原生选区跨出单元格后只画单元格那半，这里单独补色 */
+::highlight(weft-drag-outside) {
+  background-color: var(--selection);
+}
+
 /* 跨代码块选区时，正文与代码块内的选中色一致 */
 .editor-page .milkdown .ProseMirror ::selection {
   background: var(--selection);
@@ -2789,9 +2865,9 @@ html.weft-pm-drag-select .milkdown-code-block .tools {
 .emd {
   position: fixed;
   z-index: 120;
-  padding: 8px;
+  padding: 6px;
   border: 1px solid color-mix(in srgb, var(--border) 68%, transparent);
-  border-radius: 14px;
+  border-radius: 12px;
   background: color-mix(in srgb, var(--panel) 86%, transparent);
   backdrop-filter: blur(22px) saturate(1.2);
   -webkit-backdrop-filter: blur(22px) saturate(1.2);
@@ -2804,8 +2880,8 @@ html.weft-pm-drag-select .milkdown-code-block .tools {
 
 .emd__grid {
   display: grid;
-  gap: 5px;
-  padding: 2px;
+  gap: 4px;
+  padding: 1px;
 }
 
 .emd__grid--4 {
@@ -2814,12 +2890,12 @@ html.weft-pm-drag-select .milkdown-code-block .tools {
 
 .emd__grid--5 {
   grid-template-columns: repeat(5, 1fr);
-  margin-top: 5px;
+  margin-top: 4px;
 }
 
 .emd__svg {
-  width: 17px;
-  height: 17px;
+  width: 16px;
+  height: 16px;
   color: var(--text-2);
 }
 
@@ -2827,8 +2903,8 @@ html.weft-pm-drag-select .milkdown-code-block .tools {
   display: flex;
   align-items: center;
   justify-content: center;
-  height: 40px;
-  border-radius: 9px;
+  height: 34px;
+  border-radius: 8px;
   background: color-mix(in srgb, var(--surface-2) 55%, transparent);
   border: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
   transition:
@@ -2872,14 +2948,14 @@ html.weft-pm-drag-select .milkdown-code-block .tools {
 .emd__list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  margin-top: 6px;
-  padding-top: 6px;
+  gap: 1px;
+  margin-top: 4px;
+  padding-top: 4px;
   border-top: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
 }
 
 .emd__list .emd__entry-btn {
-  height: 34px;
+  height: 30px;
 }
 
 .emd__entry {
@@ -2910,8 +2986,8 @@ html.weft-pm-drag-select .milkdown-code-block .tools {
 
 .emd__entry-ico {
   display: flex;
-  width: 28px;
-  height: 28px;
+  width: 24px;
+  height: 24px;
   align-items: center;
   justify-content: center;
   border-radius: 7px;
@@ -2920,8 +2996,8 @@ html.weft-pm-drag-select .milkdown-code-block .tools {
 }
 
 .emd__entry-ico .emd__svg {
-  width: 15px;
-  height: 15px;
+  width: 14px;
+  height: 14px;
 }
 
 .emd__entry-label {

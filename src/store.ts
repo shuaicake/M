@@ -18,6 +18,7 @@ import { virtualMarkdown } from './lib/virtual-docs'
 import { extractHeadings } from './lib/text'
 import { kindForPath } from './lib/file-kinds'
 import { findTreeNode, patchTreeDir } from './lib/tree-utils'
+import { clearDocHistory, recordChange } from './lib/doc-history'
 
 const WELCOME_PATH = 'weft://demo/欢迎使用.md'
 const DEMO_ROOT = 'weft://demo'
@@ -313,7 +314,8 @@ interface WeftState {
   activateDoc: (path: string) => void
   /** Ctrl+Tab / Ctrl+Shift+Tab：按标签顺序切换文档 */
   cycleDoc: (dir: 1 | -1) => void
-  updateDoc: (path: string, markdown: string) => void
+  /** options.skipHistory：统一撤销 / 重做下发内容时用，不再往历史里记一步 */
+  updateDoc: (path: string, markdown: string, options?: { skipHistory?: boolean }) => void
   saveDoc: (path: string, force?: boolean) => Promise<void>
   saveActiveAs: () => Promise<void>
   createNode: (dirPath: string, kind: 'file' | 'dir', name: string) => Promise<string | null>
@@ -323,6 +325,8 @@ interface WeftState {
   expandDirChildren: (path: string) => Promise<void>
   /** 在文件树里展开并定位到该路径；侧栏收起时也会打开 */
   revealInTree: (path: string) => Promise<void>
+  /** 只把文件树展开到该路径（补读浅层目录），不动侧栏开关；侧栏收起时点标签用 */
+  syncTreeToPath: (path: string) => Promise<boolean>
   setSidebarTab: (tab: SidebarTab) => void
   openFind: (query?: string, replace?: boolean) => void
   setFindReplace: (open: boolean) => void
@@ -938,6 +942,7 @@ export const useWeft = create<WeftState>((set, get) => ({
     const doc = get().docs.find((item) => item.path === path)
     if (doc?.dirty) await get().saveDoc(path)
     set(closeDocPatch(get(), path))
+    clearDocHistory(path)
     if (path === WELCOME_PATH && !get().settings.welcomed) {
       const next = await bridge.settings.set({ welcomed: true })
       set({ settings: next })
@@ -952,6 +957,7 @@ export const useWeft = create<WeftState>((set, get) => ({
       if (get().docs.some((item) => item.path === doc.path && item.dirty)) await get().saveDoc(doc.path)
     }
     set(closeManyPatch(get(), targets.map((doc) => doc.path)))
+    for (const doc of targets) clearDocHistory(doc.path)
     if (targets.length > 1) get().showToast(`已关闭 ${targets.length} 个标签`, 'info')
   },
 
@@ -979,7 +985,11 @@ export const useWeft = create<WeftState>((set, get) => ({
     if (next) get().activateDoc(next.path)
   },
 
-  updateDoc(path, content) {
+  updateDoc(path, content, options) {
+    const previous = get().docs.find((doc) => doc.path === path)
+    if (!options?.skipHistory && previous && previous.kind === 'markdown' && previous.content !== content) {
+      recordChange(path, previous.content, content)
+    }
     set((state) => ({
       docs: state.docs.map((doc) => (doc.path === path ? { ...doc, content, dirty: true } : doc)),
     }))
@@ -1148,16 +1158,13 @@ export const useWeft = create<WeftState>((set, get) => ({
     }
   },
 
-  async revealInTree(path) {
+  async syncTreeToPath(path) {
     const root = get().rootPath
-    if (!root) return
+    if (!root) return false
     const norm = (value: string) => value.replace(/\//g, '\\').toLowerCase()
     const rootKey = norm(root)
     const targetKey = norm(path)
-    if (targetKey !== rootKey && !targetKey.startsWith(`${rootKey}\\`)) return
-
-    const expanded: Record<string, boolean> = { ...get().expanded }
-    expanded[root] = true
+    if (targetKey !== rootKey && !targetKey.startsWith(`${rootKey}\\`)) return false
 
     // 目标路径上每一级目录（不含文件本身），从根往下
     const parts = path.slice(root.length).split(/[\\/]/).filter(Boolean)
@@ -1166,32 +1173,53 @@ export const useWeft = create<WeftState>((set, get) => ({
     for (const part of parts.slice(0, -1)) {
       cursor = `${cursor}\\${part}`
       dirs.push(cursor)
-      expanded[cursor] = true
     }
 
-    set({ expanded, sidebarTab: 'files', sidebarOpen: true })
-    patchSettingsSafe({ sidebarTab: 'files', sidebarOpen: true })
-    if (targetKey === rootKey) return
-
+    const expandedFlags: Record<string, boolean> = { [root]: true }
+    const patches: { dir: string; loaded: FileNode }[] = []
+    let tree = get().tree
     // 逐级展开：文件树只预读两层，更深的目录是 shallow（children 为空），
-    // 只改 expanded 会展开出一个空文件夹。所以先把路径上的浅层目录补读出来。
+    // 只改 expanded 会展开出一个空文件夹，所以先把路径上的浅层目录补读出来。
+    // 读回来的子树先攒在本地，最后和 expanded 一次性 set：否则侧栏里每一级
+    // 各自触发一次渲染，展开会一层一层往里蹦（小步进）。
     for (const dir of dirs) {
-      const current = get().tree
-      const node = current ? findTreeNode(current, dir) : null
+      const node = tree ? findTreeNode(tree, dir) : null
       if (!node || node.type !== 'dir') break
       // expanded 的 key 必须和 FileTree 读的 node.path 完全一致（大小写敏感匹配）
-      if (node.path !== dir) {
-        set((state) => ({ expanded: { ...state.expanded, [node.path]: true } }))
-      }
+      expandedFlags[node.path] = true
       if (!node.shallow) continue
       try {
         const loaded = await bridge.fs.readTree(node.path, 64)
-        const latest = get().tree
-        if (latest) set({ tree: patchTreeDir(latest, node.path, loaded) })
+        patches.push({ dir: node.path, loaded })
+        tree = tree ? patchTreeDir(tree, node.path, loaded) : tree
       } catch {
         break
       }
     }
+
+    // 等待期间树可能被刷新或别处的懒加载改过，补丁要打在最新树上
+    let nextTree = get().tree
+    if (nextTree) {
+      for (const patch of patches) nextTree = patchTreeDir(nextTree, patch.dir, patch.loaded)
+    }
+    set((state) => ({
+      tree: nextTree ?? state.tree,
+      expanded: { ...state.expanded, ...expandedFlags },
+    }))
+    return true
+  },
+
+  async revealInTree(path) {
+    const ok = await get().syncTreeToPath(path)
+    if (!ok) return
+    set({ sidebarTab: 'files', sidebarOpen: true })
+    patchSettingsSafe({ sidebarTab: 'files', sidebarOpen: true })
+
+    const root = get().rootPath
+    if (!root) return
+    const norm = (value: string) => value.replace(/\//g, '\\').toLowerCase()
+    const targetKey = norm(path)
+    if (targetKey === norm(root)) return
 
     // 子树加载是异步的，等目标行真的渲染出来再滚动 + 高亮。
     // 不用 requestAnimationFrame：窗口被遮挡时 Electron 会把它暂停，回调根本不跑。

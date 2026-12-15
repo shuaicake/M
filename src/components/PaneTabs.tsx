@@ -368,10 +368,11 @@ export function PaneTabs({ pane, onClosePane }: { pane: PaneId; onClosePane?: ()
                 return
               }
               activateDoc(doc.path)
-              // 折中：侧栏开着才联动到文件树（会切到「文件」并展开定位）；
-              // 侧栏收起时不打扰，只切换文档
+              // 侧栏开着：切回「文件」并展开定位（带滚动高亮）
+              // 侧栏收起：不弹开侧栏，但同样把树展开到该文件，重新打开侧栏时不会停在旧层级
               const state = useWeft.getState()
               if (state.sidebarOpen) void state.revealInTree(doc.path)
+              else void state.syncTreeToPath(doc.path)
             }}
             onContextMenu={(event) => {
               event.preventDefault()
@@ -386,20 +387,17 @@ export function PaneTabs({ pane, onClosePane }: { pane: PaneId; onClosePane?: ()
               <Icon name={doc.kind === 'code' ? 'source' : 'file'} size={13} />
             </span>
             <span className="tab__name">{doc.name.replace(/\.mdx?$|\.markdown$|\.txt$/, '')}</span>
-            {doc.dirty ? (
-              <span className="tab__dirty" />
-            ) : (
-              <button
-                className="tab__close"
-                title="关闭"
-                onClick={(event) => {
-                  event.stopPropagation()
-                  void closeDoc(doc.path)
-                }}
-              >
-                <Icon name="close" size={12} />
-              </button>
-            )}
+            <button
+              className={`tab__close${doc.dirty ? ' has-dirty' : ''}`}
+              title={doc.dirty ? '有未保存修改 · 关闭' : '关闭'}
+              onClick={(event) => {
+                event.stopPropagation()
+                void closeDoc(doc.path)
+              }}
+            >
+              {doc.dirty ? <span className="tab__dirty" /> : null}
+              <Icon name="close" size={12} />
+            </button>
           </div>
         ))}
         {onClosePane ? (

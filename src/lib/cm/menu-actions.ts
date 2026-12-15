@@ -85,7 +85,27 @@ export function detectCmMenuActive(view: EditorView): EditorAction[] {
   return [...new Set(out)]
 }
 
-export function runCmMenuAction(view: EditorView, action: EditorAction, docPath: string) {
+export interface CmLinkRequest {
+  /** 已选中的链接文字（作为链接标签，弹窗不可再改） */
+  label: string
+  /** 用户确认后拿到地址，写入 [label](href) */
+  apply: (href: string) => void
+}
+
+export interface CmMenuOptions {
+  /**
+   * 站内链接输入框。window.prompt 在 Electron 里不可用（返回 null 且不弹窗），
+   * 由调用方提供 NameDialog 之类的浮层；不传则只提示，绝不调用 window.prompt。
+   */
+  requestLink?: (request: CmLinkRequest) => void
+}
+
+export function runCmMenuAction(
+  view: EditorView,
+  action: EditorAction,
+  docPath: string,
+  options?: CmMenuOptions
+) {
   const toast = useWeft.getState().showToast
   void docPath
 
@@ -154,11 +174,35 @@ export function runCmMenuAction(view: EditorView, action: EditorAction, docPath:
     return
   }
   if (action === 'link') {
-    const href = window.prompt('链接地址', 'https://')
-    if (!href) return
     const { from, to } = view.state.selection.main
-    const label = view.state.sliceDoc(from, to) || window.prompt('链接文字', href) || href
-    replaceSelection(view, `[${label}](${href})`)
+    const label = view.state.sliceDoc(from, to)
+    if (!label) {
+      toast('请先选中要添加链接的文字', 'info')
+      view.focus()
+      return
+    }
+    if (!options?.requestLink) {
+      toast('无法打开链接输入框', 'error')
+      view.focus()
+      return
+    }
+    const range = { from, to }
+    options.requestLink({
+      label,
+      apply: (raw) => {
+        const href = raw.trim()
+        if (!href) return
+        const at = Math.min(range.from, view.state.doc.length)
+        const end = Math.min(range.to, view.state.doc.length)
+        const text = view.state.sliceDoc(at, end) || label
+        const insert = `[${text}](${href})`
+        view.dispatch({
+          changes: { from: at, to: end, insert },
+          selection: { anchor: at + insert.length },
+        })
+        view.focus()
+      },
+    })
     return
   }
   if (action === 'quote') {

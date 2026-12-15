@@ -754,6 +754,31 @@ textarea {
   flex: none;
 }
 
+/* 有未保存修改的标签：平时显示脏点，悬停或激活时显示关闭按钮（新建未命名标签也能直接关） */
+.tab__close.has-dirty {
+  opacity: 1;
+  position: relative;
+}
+
+.tab__close.has-dirty .tab__dirty {
+  position: absolute;
+}
+
+.tab__close.has-dirty > svg {
+  opacity: 0;
+  transition: opacity var(--fast);
+}
+
+.tab__close.has-dirty:hover > svg,
+.tab__close.has-dirty:focus-visible > svg {
+  opacity: 1;
+}
+
+.tab__close.has-dirty:hover .tab__dirty,
+.tab__close.has-dirty:focus-visible .tab__dirty {
+  opacity: 0;
+}
+
 /* ---------------- editor ---------------- */
 
 .editor-area {

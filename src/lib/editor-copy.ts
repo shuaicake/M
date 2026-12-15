@@ -5,9 +5,11 @@ import {
   consumeProseCrossBlockDragEnded,
   isCmCrossBlockDrag,
   isEditorPointerSelecting,
+  isProseCrossBlockDrag,
 } from './selection-guard'
-import type { Node as ProseNode } from '@milkdown/kit/prose/model'
+import { DOMSerializer, type MarkType, type Node as ProseNode } from '@milkdown/kit/prose/model'
 import { Selection, TextSelection } from '@milkdown/kit/prose/state'
+import { CellSelection } from '@milkdown/kit/prose/tables'
 import type { EditorView as ProseView } from '@milkdown/kit/prose/view'
 
 /**
@@ -56,11 +58,17 @@ let frozenView: ProseView | null = null
  * 冻结期间：不读、不写，原生选区只由浏览器（和我们）控制，稳定。
  */
 export function freezeProseSelectionSync(view: ProseView) {
-  if (frozenView === view) return
-  unfreezeProseSelectionSync()
+  if (frozenView !== view) unfreezeProseSelectionSync()
   const o = domObserverOf(view)
   if (!o) return
   try {
+    /**
+     * 即使已经冻结也要再 stop 一次：ProseMirror 的 DOMObserver 在指针按下时
+     * 可能已经排了一个 20ms 的 flushSoon 定时器，定时器到点后不受 stop 影响仍会 flush，
+     * 触发事务 → updateState 里会 `start()` 把观察器重新接上（表格拖选时会把整个单元格
+     * 选区写回 DOM，之后的原生选区全被它覆盖）。每次 pointermove 都重新 stop，
+     * 才能把这段窗口重新关上。
+     */
     o.stop()
   } catch {
     return
@@ -88,12 +96,39 @@ function isProseSelectionFrozen(view?: ProseView) {
  * 冻结期间 PM 的 `state.selection` 是旧值，不补这一步，按 Delete 会删错地方。
  */
 export function syncProseSelectionFromDom(view: ProseView) {
+  // 跨块 / 整格选区是模型表达不了的（快照仍在），不能拿 DOM 选区去覆盖模型
+  if (liveCrossSelection(view) || liveCellSelection(view)) return
+  // 模型里是 CellSelection / NodeSelection / AllSelection 这类非文本选区时也不动：
+  // 原生 DOM 选区表达不了它们（Ctrl+A 整表后 DOM 还停在单元格文字上），
+  // 用 DOM 去覆盖会把整表选区打回单元格文本，再按一次 Ctrl+A 的层级也跟着错。
+  if (!(view.state.selection instanceof TextSelection)) return
   try {
-    const sel = (view as unknown as { domSelection?: () => Selection | null }).domSelection?.()
-    if (!sel || sel.eq(view.state.selection)) return
+    const dom = (
+      view as unknown as {
+        domSelectionRange?: () => {
+          anchorNode: Node | null
+          anchorOffset: number
+          focusNode: Node | null
+          focusOffset: number
+        } | null
+      }
+    ).domSelectionRange?.()
+    if (!dom || !dom.anchorNode || !dom.focusNode) return
+    if (!view.dom.contains(dom.anchorNode) || !view.dom.contains(dom.focusNode)) return
+    const anchor = view.posAtDOM(dom.anchorNode, dom.anchorOffset)
+    const head = view.posAtDOM(dom.focusNode, dom.focusOffset)
+    /**
+     * 从 DOM 选区换算成模型选区，再交给 `TextSelection.between`：
+     * 直接用 `Selection.parse` 或把 `view.domSelection()` 当成模型选区都不行 ——
+     * 前者需要内部序列化格式，后者返回的是原生 Selection（没有 eq / from / to），
+     * 一调用就抛错，被下面的 catch 吞掉，模型选区就一直停在按下时的折叠位置，
+     * 悬浮工具栏的 shouldShow 拿到的是空选区，拖选行内代码 / 普通文字都不弹。
+     */
+    const sel = TextSelection.between(view.state.doc.resolve(anchor), view.state.doc.resolve(head))
+    if (sel.eq(view.state.selection)) return
     view.dispatch(view.state.tr.setSelection(sel).setMeta('addToHistory', false))
   } catch {
-    /* 选区落在块缝上读不回来，保持原样 */
+    /* 选区落在块缝 / 不可编辑块上读不回来，保持原样 */
   }
 }
 
@@ -284,10 +319,595 @@ type CrossDragSelection = {
 }
 
 let crossDragSelection: CrossDragSelection | null = null
+/** 正在对冻结选区执行行内格式事务：期间 doc 会变但位置不变，先别把快照作废 */
+let heldMarkTransaction = false
+
+/** 整格选中：拖选跨出起手单元格后，被选中的单元格范围（doc 引用一变即过期） */
+type CellDragSelection = {
+  doc: ProseNode
+  ranges: { from: number; to: number }[]
+  /** 原始拖选范围（含表外正文），复制时用 */
+  from: number
+  to: number
+}
+
+let cellDragSelection: CellDragSelection | null = null
+
+function liveCellSelection(view: ProseView): CellDragSelection | null {
+  const held = cellDragSelection
+  if (!held) return null
+  if (held.doc !== view.state.doc) {
+    if (heldMarkTransaction) return held
+    cellDragSelection = null
+    clearCellTintStyle()
+    return null
+  }
+  return held
+}
+
+export function hasCellDragSelection(view: ProseView): boolean {
+  const held = liveCellSelection(view)
+  return !!held && held.ranges.length > 0
+}
+
+/**
+ * 模型里的整格选区（Ctrl+A 选中整表、拖选整行整列等产生的 CellSelection）。
+ * 统一换算成和拖选快照同一种「单元格节点范围」结构，染色、复制、删除共用一套逻辑。
+ */
+function modelCellSelection(view: ProseView): CellDragSelection | null {
+  const sel = view.state.selection
+  if (!(sel instanceof CellSelection)) return null
+  const ranges: { from: number; to: number }[] = []
+  sel.forEachCell((node, pos) => {
+    ranges.push({ from: pos, to: pos + node.nodeSize })
+  })
+  if (!ranges.length) return null
+  return { doc: view.state.doc, ranges, from: ranges[0].from, to: ranges[ranges.length - 1].to }
+}
+
+/** 是否握着松手后保留的跨块 / 整格选区 */
+export function hasHeldDragSelection(view: ProseView): boolean {
+  return liveCrossSelection(view) !== null || liveCellSelection(view) !== null
+}
+
+/** 文档位置是否落在保留的跨块 / 整格选区内（右键菜单判断点没点在选区里） */
+export function isPosInHeldSelection(view: ProseView, pos: number): boolean {
+  const blocks = liveCrossSelection(view)
+  if (blocks && pos >= blocks.from && pos <= blocks.to) return true
+  const cells = liveCellSelection(view)
+  if (cells && cells.ranges.some((r) => pos > r.from && pos < r.to)) return true
+  return false
+}
+
+function cellSelectionText(doc: ProseNode, held: CellDragSelection): string {
+  const cells = [...held.ranges].sort((a, b) => a.from - b.from)
+  if (!cells.length) return ''
+  const parts: string[] = []
+  if (held.from < cells[0].from) {
+    const pre = doc.textBetween(held.from, cells[0].from, '\n', leafText).trim()
+    if (pre) parts.push(pre)
+  }
+  const rows: string[][] = []
+  cells.forEach((range, index) => {
+    const text = doc.textBetween(range.from + 1, range.to - 1, '\n', leafText).trim()
+    if (index === 0 || range.from !== cells[index - 1].to) rows.push([text])
+    else rows[rows.length - 1].push(text)
+  })
+  parts.push(rows.map((row) => row.join('\t')).join('\n'))
+  const last = cells[cells.length - 1]
+  if (held.to > last.to) {
+    const post = doc.textBetween(last.to, held.to, '\n', leafText).trim()
+    if (post) parts.push(post)
+  }
+  return parts.filter(Boolean).join('\n\n')
+}
+
+/** 保留选区对应的复制文本：不依赖 DOM 选区（右键 / 焦点切换可能把它缩成单个节点） */
+export function heldSelectionText(view: ProseView): string | null {
+  const blocks = liveCrossSelection(view)
+  if (blocks) return copyTextForRange(view.state.doc, blocks.from, blocks.to, view) || null
+  const cells = liveCellSelection(view)
+  if (cells && cells.ranges.length) return cellSelectionText(view.state.doc, cells) || null
+  return null
+}
+
+function serializeSliceHtml(doc: ProseNode, from: number, to: number): string {
+  if (to <= from) return ''
+  try {
+    const serializer = DOMSerializer.fromSchema(doc.type.schema)
+    const fragment = doc.slice(from, to).content
+    const wrap = document.createElement('div')
+    wrap.appendChild(serializer.serializeFragment(fragment))
+    return wrap.innerHTML
+  } catch {
+    return ''
+  }
+}
+
+/** 整格选区的富文本 HTML：表外正文原样序列化，选中单元格按行拼成 <table> */
+function cellSelectionHtml(doc: ProseNode, held: CellDragSelection): string {
+  const cells = [...held.ranges].sort((a, b) => a.from - b.from)
+  if (!cells.length) return ''
+  const serializer = DOMSerializer.fromSchema(doc.type.schema)
+  const tableRangeOf = (cellFrom: number): { from: number; to: number } | null => {
+    try {
+      const $pos = doc.resolve(cellFrom)
+      for (let depth = $pos.depth; depth > 0; depth -= 1) {
+        if ($pos.node(depth).type.name === 'table') {
+          return { from: $pos.before(depth), to: $pos.after(depth) }
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+    return null
+  }
+  const groups: { table: { from: number; to: number }; cells: { from: number; to: number }[] }[] = []
+  for (const range of cells) {
+    const table = tableRangeOf(range.from)
+    if (!table) continue
+    const last = groups[groups.length - 1]
+    if (last && last.table.from === table.from) last.cells.push(range)
+    else groups.push({ table, cells: [range] })
+  }
+  if (!groups.length) return ''
+  const parts: string[] = []
+  let cursor = held.from
+  for (const group of groups) {
+    if (cursor < group.table.from) {
+      const html = serializeSliceHtml(doc, cursor, group.table.from)
+      if (html) parts.push(html)
+    }
+    type Row = { isHeader: boolean; cells: { tag: 'th' | 'td'; html: string }[] }
+    const rows: Row[] = []
+    group.cells.forEach((range, index) => {
+      const node = doc.nodeAt(range.from)
+      const tag: 'th' | 'td' = node?.type.name === 'table_header' ? 'th' : 'td'
+      let inner = ''
+      if (node) {
+        try {
+          const div = document.createElement('div')
+          div.appendChild(serializer.serializeFragment(node.content))
+          inner = div.innerHTML
+        } catch {
+          inner = ''
+        }
+      }
+      const cell = { tag, html: `<${tag}>${inner || '<p></p>'}</${tag}>` }
+      if (index === 0 || range.from !== group.cells[index - 1].to) rows.push({ isHeader: tag === 'th', cells: [cell] })
+      else rows[rows.length - 1].cells.push(cell)
+    })
+    if (!rows.length) {
+      cursor = group.table.to
+      continue
+    }
+    const emptyCell = (tag: 'th' | 'td') => `<${tag}><p></p></${tag}>`
+    // Milkdown 的 GFM 表格 schema 要求「表头行 + 至少一行表体」：补齐结构，粘贴才能还原成表格
+    let headerRow: Row | null = null
+    let bodyRows: Row[] = []
+    if (rows[0].isHeader) {
+      headerRow = rows[0]
+      bodyRows = rows.slice(1)
+    } else {
+      bodyRows = rows
+    }
+    const cols = Math.max(1, ...rows.map((r) => r.cells.length))
+    const normalize = (row: Row, tag: 'th' | 'td'): string => {
+      const cells = row.cells.map((c) => c.html)
+      while (cells.length < cols) cells.push(emptyCell(tag))
+      return `<tr>${cells.join('')}</tr>`
+    }
+    const headHtml = headerRow
+      ? normalize(headerRow, 'th')
+      : `<tr>${Array.from({ length: cols }, () => emptyCell('th')).join('')}</tr>`
+    if (!bodyRows.length) bodyRows = [{ isHeader: false, cells: [] }]
+    const bodyHtml = bodyRows.map((row) => normalize(row, 'td')).join('')
+    parts.push(`<table><tbody>${headHtml}${bodyHtml}</tbody></table>`)
+    cursor = group.table.to
+  }
+  if (cursor < held.to) {
+    const html = serializeSliceHtml(doc, cursor, held.to)
+    if (html) parts.push(html)
+  }
+  return parts.join('')
+}
+
+/** 保留选区对应的富文本 HTML（粘贴回编辑器可还原表格结构） */
+export function heldSelectionHtml(view: ProseView): string | null {
+  const blocks = liveCrossSelection(view)
+  if (blocks) return serializeSliceHtml(view.state.doc, blocks.from, blocks.to) || null
+  const cells = liveCellSelection(view)
+  if (cells && cells.ranges.length) return cellSelectionHtml(view.state.doc, cells) || null
+  return null
+}
+
+/**
+ * 把一段文档范围拆成「每个文本块内部的行内区间」。
+ * AddMarkStep 只会往共享父节点允许的 mark 上打标；跨段落/表格的大范围共享父节点是 doc，
+ * 会整段静默失效，所以必须按文本块拆开。
+ */
+function inlineRangesForDocRange(
+  view: ProseView,
+  from: number,
+  to: number
+): { from: number; to: number }[] {
+  const lo = Math.min(from, to)
+  const hi = Math.max(from, to)
+  const ranges: { from: number; to: number }[] = []
+  view.state.doc.nodesBetween(lo, hi, (node, pos) => {
+    if (!node.isTextblock) return
+    const a = Math.max(lo, pos + 1)
+    const b = Math.min(hi, pos + node.nodeSize - 1)
+    if (b > a) ranges.push({ from: a, to: b })
+  })
+  return ranges
+}
+
+/** 选区里可施加行内格式（加粗/斜体等）的文档区间：表外正文 + 每个选中单元格的内容 */
+function heldInlineRanges(view: ProseView): { from: number; to: number }[] {
+  const blocks = liveCrossSelection(view)
+  if (blocks) return inlineRangesForDocRange(view, blocks.from, blocks.to)
+  const cells = liveCellSelection(view)
+  if (!cells || !cells.ranges.length) return []
+  const doc = view.state.doc
+  const sorted = [...cells.ranges].sort((a, b) => a.from - b.from)
+  const tableRangeOf = (cellFrom: number): { from: number; to: number } | null => {
+    try {
+      const $pos = doc.resolve(cellFrom)
+      for (let depth = $pos.depth; depth > 0; depth -= 1) {
+        if ($pos.node(depth).type.name === 'table') {
+          return { from: $pos.before(depth), to: $pos.after(depth) }
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+    return null
+  }
+  const ranges: { from: number; to: number }[] = []
+  const firstTable = tableRangeOf(sorted[0].from)
+  const lastTable = tableRangeOf(sorted[sorted.length - 1].from)
+  if (firstTable && cells.from < firstTable.from) {
+    ranges.push(...inlineRangesForDocRange(view, cells.from, firstTable.from))
+  }
+  for (const range of sorted) {
+    ranges.push(...inlineRangesForDocRange(view, range.from + 1, range.to - 1))
+  }
+  if (lastTable && cells.to > lastTable.to) {
+    ranges.push(...inlineRangesForDocRange(view, lastTable.to, cells.to))
+  }
+  return ranges.filter((r) => r.to > r.from)
+}
+
+/** 当前浏览器原生选区对应的文档区间（冻结选区 / 未同步进模型时仍可读） */
+export function domSelectionRanges(view: ProseView): { from: number; to: number }[] {
+  const sel = document.getSelection()
+  if (!sel || sel.isCollapsed) return []
+  const ranges: { from: number; to: number }[] = []
+  for (let i = 0; i < sel.rangeCount; i += 1) {
+    const range = sel.getRangeAt(i)
+    try {
+      const a = view.posAtDOM(range.startContainer, range.startOffset)
+      const b = view.posAtDOM(range.endContainer, range.endOffset)
+      if (a !== b) ranges.push({ from: Math.min(a, b), to: Math.max(a, b) })
+    } catch {
+      /* 端点在非文本节点上时跳过 */
+    }
+  }
+  return ranges
+}
+
+function rangeFullyHasMark(
+  doc: ProseNode,
+  from: number,
+  to: number,
+  type: MarkType
+): boolean {
+  let hasText = false
+  let all = true
+  doc.nodesBetween(from, to, (node) => {
+    if (!node.isText) return
+    hasText = true
+    if (!type.isInSet(node.marks)) all = false
+  })
+  return hasText && all
+}
+
+function toggleInlineMarkRanges(
+  view: ProseView,
+  type: MarkType,
+  attrs: Record<string, unknown> | undefined,
+  ranges: { from: number; to: number }[]
+): boolean {
+  if (!ranges.length) return false
+  const doc = view.state.doc
+  const tr = view.state.tr
+  const allHave = ranges.every((r) => rangeFullyHasMark(doc, r.from, r.to, type))
+  for (const r of ranges) {
+    if (allHave) tr.removeMark(r.from, r.to, type)
+    else tr.addMark(r.from, r.to, type.create(attrs))
+  }
+  if (tr.docChanged) {
+    heldMarkTransaction = true
+    try {
+      view.dispatch(tr)
+    } finally {
+      heldMarkTransaction = false
+    }
+    rebaseHeldSelectionDocs(view.state.doc)
+  }
+  return true
+}
+
+/** 模型选区为空但浏览器仍有原生选区时，直接按 DOM 选区范围施加行内格式 */
+export function toggleDomSelectionMark(
+  view: ProseView,
+  type: MarkType,
+  attrs?: Record<string, unknown>
+): boolean {
+  const modelCells = modelCellSelection(view)
+  const ranges = modelCells
+    ? modelCells.ranges.flatMap((r) => inlineRangesForDocRange(view, r.from + 1, r.to - 1))
+    : domSelectionRanges(view).flatMap((r) => inlineRangesForDocRange(view, r.from, r.to))
+  if (!ranges.length) return false
+  const ok = toggleInlineMarkRanges(view, type, attrs, ranges)
+  if (ok && !modelCells) {
+    // PM 事务重绘后按原文档范围重铺原生选区，避免格式化后高亮消失
+    paintProseDomSelection(view, ranges[0].from, ranges[ranges.length - 1].to)
+  }
+  return ok
+}
+
+function rebaseHeldSelectionDocs(doc: ProseNode) {
+  if (cellDragSelection) cellDragSelection = { ...cellDragSelection, doc }
+  if (crossDragSelection) crossDragSelection = { ...crossDragSelection, doc }
+}
+
+/** 当前可施加行内格式的区间（冻结选区 / 模型整格选区 / 原生选区 / 模型选区） */
+export function activeInlineRanges(view: ProseView): { from: number; to: number }[] {
+  const held = heldInlineRanges(view)
+  if (held.length) return held
+  const modelCells = modelCellSelection(view)
+  if (modelCells) {
+    const ranges = modelCells.ranges.flatMap((r) => inlineRangesForDocRange(view, r.from + 1, r.to - 1))
+    if (ranges.length) return ranges
+  }
+  const dom = domSelectionRanges(view).flatMap((r) => inlineRangesForDocRange(view, r.from, r.to))
+  if (dom.length) return dom
+  const { from, to } = view.state.selection
+  if (to > from) return inlineRangesForDocRange(view, from, to)
+  return []
+}
+
+/** 给指定文档区间设置链接（替换原有链接），并恢复原生选区 */
+export function applyLinkMarkToRanges(
+  view: ProseView,
+  href: string,
+  ranges: { from: number; to: number }[]
+): boolean {
+  if (!ranges.length) return false
+  const doc = view.state.doc
+  const type = doc.type.schema.marks.link
+  if (!type) return false
+  const tr = view.state.tr
+  for (const r of ranges) {
+    tr.removeMark(r.from, r.to, type)
+    tr.addMark(r.from, r.to, type.create({ href }))
+  }
+  if (tr.docChanged) {
+    heldMarkTransaction = true
+    try {
+      view.dispatch(tr)
+    } finally {
+      heldMarkTransaction = false
+    }
+    rebaseHeldSelectionDocs(view.state.doc)
+  }
+  paintProseDomSelection(view, ranges[0].from, ranges[ranges.length - 1].to)
+  return true
+}
+
+/** 当前冻结选区 / 原生选区上已经生效的行内格式（供右键菜单高亮按钮） */
+export function activeHeldSelectionMarks(view: ProseView): string[] {
+  const doc = view.state.doc
+  const schema = doc.type.schema
+  let ranges = heldInlineRanges(view)
+  if (!ranges.length) {
+    const modelCells = modelCellSelection(view)
+    if (modelCells) ranges = modelCells.ranges.flatMap((r) => inlineRangesForDocRange(view, r.from + 1, r.to - 1))
+  }
+  if (!ranges.length) {
+    ranges = domSelectionRanges(view).flatMap((r) => inlineRangesForDocRange(view, r.from, r.to))
+  }
+  if (!ranges.length) return []
+  const on = (...names: string[]) => {
+    const type = names.map((name) => schema.marks[name]).find(Boolean)
+    if (!type) return false
+    return ranges.some((r) => doc.rangeHasMark(r.from, r.to, type))
+  }
+  const out: string[] = []
+  if (on('strong')) out.push('bold')
+  if (on('emphasis', 'em', 'italic')) out.push('italic')
+  if (on('strike_through', 'strike')) out.push('strike')
+  if (on('inlineCode', 'code_inline', 'code')) out.push('code')
+  if (on('link')) out.push('link')
+  return out
+}
+
+/** 对冻结选区施加 / 取消行内格式（marks 不改变位置，快照区间继续有效） */
+export function toggleHeldInlineMark(
+  view: ProseView,
+  type: MarkType,
+  attrs?: Record<string, unknown>
+): boolean {
+  const domRanges = domSelectionRanges(view)
+  const ok = toggleInlineMarkRanges(view, type, attrs, heldInlineRanges(view))
+  if (ok && domRanges.length) {
+    // 冻结期间模型选区是旧值，PM 重绘会冲掉原生选区；按原范围补铺回来
+    paintProseDomSelection(view, domRanges[0].from, domRanges[domRanges.length - 1].to)
+  }
+  return ok
+}
+
+/**
+ * 冻结选区里可以交给块级命令（引用/列表/标题等）处理的正文范围。
+ * 表格单元格内 schema 只允许段落，不含任何正文时返回 null。
+ */
+function proseBlockRangeForRanges(
+  view: ProseView,
+  raw: { from: number; to: number }[]
+): { from: number; to: number } | null {
+  const doc = view.state.doc
+  if (!raw.length) return null
+  const hits: { from: number; to: number }[] = []
+  doc.forEach((node, offset) => {
+    if (node.type.name === 'table') return
+    const from = offset
+    const to = offset + node.nodeSize
+    if (raw.some((r) => r.from < to && r.to > from)) hits.push({ from, to })
+  })
+  if (!hits.length) return null
+  let from = hits[0].from
+  let to = hits[0].to
+  for (let i = 1; i < hits.length; i += 1) {
+    let crossingTable = false
+    doc.forEach((node, offset) => {
+      if (offset >= to && offset < hits[i].from && node.type.name === 'table') crossingTable = true
+    })
+    if (crossingTable) break
+    to = hits[i].to
+  }
+  const a = Math.min(doc.content.size, from + 1)
+  const b = Math.max(a, to - 1)
+  return b > a ? { from: a, to: b } : null
+}
+
+/** 冻结选区（跨块 / 整格）中可用于块级命令的正文范围 */
+export function heldProseBlockRange(view: ProseView): { from: number; to: number } | null {
+  const raw: { from: number; to: number }[] = []
+  const blocks = liveCrossSelection(view)
+  if (blocks) {
+    raw.push({ from: blocks.from, to: blocks.to })
+  } else {
+    const cells = liveCellSelection(view)
+    if (!cells || !cells.ranges.length) return null
+    const doc = view.state.doc
+    const sorted = [...cells.ranges].sort((a, b) => a.from - b.from)
+    const tableRangeOf = (cellFrom: number): { from: number; to: number } | null => {
+      try {
+        const $pos = doc.resolve(cellFrom)
+        for (let depth = $pos.depth; depth > 0; depth -= 1) {
+          if ($pos.node(depth).type.name === 'table') {
+            return { from: $pos.before(depth), to: $pos.after(depth) }
+          }
+        }
+      } catch {
+        /* ignore */
+      }
+      return null
+    }
+    const firstTable = tableRangeOf(sorted[0].from)
+    const lastTable = tableRangeOf(sorted[sorted.length - 1].from)
+    if (firstTable && cells.from < firstTable.from) raw.push({ from: cells.from, to: firstTable.from })
+    if (lastTable && cells.to > lastTable.to) raw.push({ from: lastTable.to, to: cells.to })
+  }
+  return proseBlockRangeForRanges(view, raw)
+}
+
+/** 浏览器原生选区中可用于块级命令的正文范围（表格内没有可套用的正文块） */
+export function domProseBlockRange(view: ProseView): { from: number; to: number } | null {
+  return proseBlockRangeForRanges(view, domSelectionRanges(view))
+}
+
+/**
+ * 整格染色不往单元格上挂类名：PM 重绘表格时会把 td/th 的 class/节点一起重写或替换。
+ * 改成往 <head> 里写一条按 DOM 结构选择器（:nth-child 路径）命中的动态样式，
+ * 单元格被重绘后选择器路径不变，样式自动继续生效。
+ */
+const CELL_TINT_STYLE_ID = 'weft-cell-tint-style'
+
+function cellTintStyleEl(): HTMLStyleElement {
+  let el = document.getElementById(CELL_TINT_STYLE_ID) as HTMLStyleElement | null
+  if (!el) {
+    el = document.createElement('style')
+    el.id = CELL_TINT_STYLE_ID
+    document.head.appendChild(el)
+  }
+  return el
+}
+
+function clearCellTintStyle() {
+  const el = document.getElementById(CELL_TINT_STYLE_ID) as HTMLStyleElement | null
+  if (el && el.textContent) el.textContent = ''
+  clearTableDragHighlight()
+}
+
+function cellCssSelector(view: ProseView, el: HTMLElement): string | null {
+  const root = view.dom as HTMLElement
+  const parts: string[] = []
+  let cur: HTMLElement | null = el
+  while (cur && cur !== root) {
+    const parent: HTMLElement | null = cur.parentElement
+    if (!parent) return null
+    const idx = Array.prototype.indexOf.call(parent.children, cur) + 1
+    if (idx <= 0) return null
+    parts.unshift(`:nth-child(${idx})`)
+    cur = parent
+  }
+  if (cur !== root || !parts.length) return null
+  return `.milkdown .ProseMirror > ${parts.join(' > ')}`
+}
+
+function tableCellEls(host: HTMLElement): HTMLElement[] {
+  return [...host.querySelectorAll<HTMLElement>('.milkdown-table-block th, .milkdown-table-block td')]
+}
+
+function cellDocRange(view: ProseView, el: HTMLElement): { from: number; to: number } | null {
+  try {
+    const raw = view.posAtDOM(el, 0)
+    const node = view.state.doc.nodeAt(raw)
+    if (node && (node.type.name === 'table_cell' || node.type.name === 'table_header')) {
+      return { from: raw, to: raw + node.nodeSize }
+    }
+    const $pos = view.state.doc.resolve(raw)
+    for (let depth = $pos.depth; depth > 0; depth -= 1) {
+      const name = $pos.node(depth).type.name
+      if (name === 'table_cell' || name === 'table_header') {
+        return { from: $pos.before(depth), to: $pos.after(depth) }
+      }
+    }
+  } catch {
+    /* 位置不在单元格上 */
+  }
+  return null
+}
+
+/**
+ * 选区命中的单元格范围。完全落在同一个单元格内时返回空数组：
+ * 单格内保持原生文字级选区，只有跨格（或跨出/跨入表格）才按整格选中。
+ */
+function cellRangesForSelection(
+  view: ProseView,
+  host: HTMLElement,
+  from: number,
+  to: number
+): { from: number; to: number }[] {
+  if (from === to) return []
+  const lo = Math.min(from, to)
+  const hi = Math.max(from, to)
+  const ranges: { from: number; to: number }[] = []
+  for (const el of tableCellEls(host)) {
+    const range = cellDocRange(view, el)
+    if (!range) continue
+    if (lo > range.from && hi < range.to) return []
+    if (rangesIntersect(lo, hi, range.from, range.to)) ranges.push(range)
+  }
+  return ranges
+}
 
 /**
  * 松手后是否继续保持「选区冻结」。
- * 只要拖选跨过 PM 无法用 TextSelection 表达的块（代码块 / 图片 / 表格 / 列表容器），
+ * 只要拖选跨过 PM 无法用 TextSelection 表达的块（代码块 / 图片 / 表格跨格），
  * 就不能解冻 —— 一解冻 PM 立刻把选区改写掉，屏幕上的高亮当场消失。
  */
 let holdSelectionAfterDrag = false
@@ -296,25 +916,12 @@ export function shouldHoldSelectionAfterDrag() {
   return holdSelectionAfterDrag
 }
 
-/** 范围里是否跨过表格 / 列表这类结构性块（PM 会把跨单元格的选区折回首格） */
-function crossesStructuralBlock(view: ProseView, host: HTMLElement, span: { from: number; to: number }) {
-  const root = host.querySelector('.ProseMirror') ?? host
-  const blocks = root.querySelectorAll(':scope > .milkdown-table-block, :scope > ul, :scope > ol')
-  let hit = false
-  blocks.forEach((el) => {
-    if (hit || !(el instanceof HTMLElement)) return
-    const range = blockDocRange(view, el)
-    if (!range) return
-    if (rangesIntersect(span.from, span.to, range.from, range.to)) hit = true
-  })
-  return hit
-}
-
 function liveCrossSelection(view: ProseView): CrossDragSelection | null {
   const held = crossDragSelection
   if (!held) return null
   // 文档一变（输入、撤销、折叠）位置就不可信了；PM 的 doc 是不可变对象，直接比引用
   if (held.doc !== view.state.doc) {
+    if (heldMarkTransaction) return held
     crossDragSelection = null
     return null
   }
@@ -328,12 +935,18 @@ export function hasCrossBlockDragSelection(view: ProseView): boolean {
 
 /** 作废跨块选区；返回是否确实作废了（用于同步右键菜单状态） */
 export function clearCrossBlockDragSelection(view?: ProseView): boolean {
-  if (view && liveCrossSelection(view) === null) {
+  if (view) {
+    const had = liveCrossSelection(view) !== null || liveCellSelection(view) !== null
+    crossDragSelection = null
+    cellDragSelection = null
+    clearCellTintStyle()
     holdSelectionAfterDrag = false
-    return false
+    return had
   }
-  const had = crossDragSelection !== null
+  const had = crossDragSelection !== null || cellDragSelection !== null
   crossDragSelection = null
+  cellDragSelection = null
+  clearCellTintStyle()
   holdSelectionAfterDrag = false
   return had
 }
@@ -347,6 +960,8 @@ export function crossBlockDeleteSelection(view: ProseView): boolean {
   const held = liveCrossSelection(view)
   if (!held) return false
   crossDragSelection = null
+  cellDragSelection = null
+  clearCellTintStyle()
   holdSelectionAfterDrag = false
   try {
     view.dispatch(view.state.tr.delete(held.deleteFrom, held.deleteTo).scrollIntoView())
@@ -354,6 +969,48 @@ export function crossBlockDeleteSelection(view: ProseView): boolean {
     return false
   }
   return true
+}
+
+/** 清空一组单元格的内容、保留表格结构；anchorPos 是删完后光标回落的单元格节点位置 */
+function clearCellContentsByRanges(
+  view: ProseView,
+  ranges: { from: number; to: number }[],
+  anchorPos: number
+): boolean {
+  const doc = view.state.doc
+  const paragraph = doc.type.schema.nodes.paragraph
+  const sorted = [...ranges].sort((a, b) => b.from - a.from)
+  const tr = view.state.tr
+  try {
+    for (const range of sorted) {
+      if (range.to - range.from <= 2) continue
+      if (paragraph) tr.replaceWith(range.from + 1, range.to - 1, paragraph.create())
+      else tr.delete(range.from + 1, range.to - 1)
+    }
+  } catch {
+    return false
+  }
+  try {
+    tr.setSelection(Selection.near(tr.doc.resolve(anchorPos + 1)))
+  } catch {
+    /* 落点兜底失败时保留映射后的选区 */
+  }
+  view.dispatch(tr)
+  return true
+}
+
+/**
+ * 删除整格选区：清空被选中单元格的内容、保留表格结构。
+ * 自己动手是因为模型里跨单元格的 TextSelection 会被 prosemirror-tables 折回首格。
+ */
+export function crossCellDeleteSelection(view: ProseView): boolean {
+  const held = liveCellSelection(view)
+  if (!held || !held.ranges.length) return false
+  const first = held.ranges.reduce((a, b) => (a.from <= b.from ? a : b))
+  cellDragSelection = null
+  clearCellTintStyle()
+  holdSelectionAfterDrag = false
+  return clearCellContentsByRanges(view, held.ranges, first.from)
 }
 
 /** 代码块头部「复制」：选区跨到本块时复制整条选区（与 Ctrl+C 一致），否则返回 null */
@@ -369,6 +1026,8 @@ export function crossBlockCopyFor(view: ProseView, host: HTMLElement, block: HTM
 export function gatherLiveCopyText(view: ProseView, host: HTMLElement) {
   const held = liveCrossSelection(view)
   if (held) return copyTextForRange(view.state.doc, held.from, held.to, view, host) || null
+  const modelCells = modelCellSelection(view)
+  if (modelCells) return cellSelectionText(view.state.doc, modelCells) || null
 
   const parts: { pos: number; text: string }[] = []
   const { from, to, empty } = view.state.selection
@@ -404,8 +1063,34 @@ export function attachUnifiedCopy(
       const text = copyTextForRange(view.state.doc, held.from, held.to, view, host)
       if (!text) return
       event.clipboardData?.setData('text/plain', text)
+      const html = heldSelectionHtml(view)
+      if (html) event.clipboardData?.setData('text/html', html)
       event.preventDefault()
       return
+    }
+
+    if (hasCellDragSelection(view)) {
+      const text = heldSelectionText(view)
+      if (text) {
+        event.clipboardData?.setData('text/plain', text)
+        const html = heldSelectionHtml(view)
+        if (html) event.clipboardData?.setData('text/html', html)
+        event.preventDefault()
+        return
+      }
+    }
+
+    /** 模型整格选区（Ctrl+A 选中整表等）：表格按行输出 TSV，同时带上可还原表格的 HTML */
+    const modelCells = modelCellSelection(view)
+    if (modelCells) {
+      const text = cellSelectionText(view.state.doc, modelCells)
+      if (text) {
+        event.clipboardData?.setData('text/plain', text)
+        const html = cellSelectionHtml(view.state.doc, modelCells)
+        if (html) event.clipboardData?.setData('text/html', html)
+        event.preventDefault()
+        return
+      }
     }
 
     const cm = focusedCodeMirror(host)
@@ -463,6 +1148,21 @@ export function attachUnifiedCopy(
       return
     }
 
+    if (hasCellDragSelection(view)) {
+      const text = heldSelectionText(view)
+      if (text) {
+        event.clipboardData?.setData('text/plain', text)
+        const html = heldSelectionHtml(view)
+        if (html) event.clipboardData?.setData('text/html', html)
+        event.preventDefault()
+        if (crossCellDeleteSelection(view)) {
+          unfreezeProseSelectionSync()
+          syncCodeBlocksInSelection(view, host)
+        }
+        return
+      }
+    }
+
     if (isProseSelectionFrozen(view)) return
     if (view.state.selection.empty) return
     const text = gatherLiveCopyText(view, host)
@@ -472,9 +1172,37 @@ export function attachUnifiedCopy(
     view.dispatch(view.state.tr.deleteSelection())
   }
 
+  /**
+   * 模型整格选区的剪切必须在捕获阶段截住：
+   * ProseMirror 自己在 view.dom 上有 cut 处理器（先于 host 的冒泡监听执行），
+   * 会把 CellSelection 当普通切片序列化（纯文本被改写成 Markdown 表格）并立刻 deleteSelection，
+   * 等事件冒泡到我们这里时选区已经没了。捕获阶段先写剪贴板（TSV + 表格 HTML）再清空单元格。
+   */
+  const onCutModelCells = (event: ClipboardEvent) => {
+    if (!options.editable()) return
+    if (!host.contains(event.target as Node)) return
+    const view = getView()
+    if (!view) return
+    if (!(view.state.selection instanceof CellSelection)) return
+    const modelCells = modelCellSelection(view)
+    if (!modelCells) return
+    const text = cellSelectionText(view.state.doc, modelCells)
+    if (!text) return
+    event.clipboardData?.setData('text/plain', text)
+    const html = cellSelectionHtml(view.state.doc, modelCells)
+    if (html) event.clipboardData?.setData('text/html', html)
+    event.preventDefault()
+    event.stopPropagation()
+    const first = modelCells.ranges.reduce((a, b) => (a.from <= b.from ? a : b))
+    if (clearCellContentsByRanges(view, modelCells.ranges, first.from)) {
+      syncCodeBlocksInSelection(view, host)
+    }
+  }
+
   // 冒泡阶段接管：不抢 ProseMirror / CodeMirror 的选区与默认复制，仅在确有选区时写剪贴板
   host.addEventListener('copy', onCopy)
   host.addEventListener('cut', onCut)
+  host.addEventListener('cut', onCutModelCells, true)
 
   /**
    * 拖选期间禁止「拖放插入」。
@@ -502,6 +1230,7 @@ export function attachUnifiedCopy(
   return () => {
     host.removeEventListener('copy', onCopy)
     host.removeEventListener('cut', onCut)
+    host.removeEventListener('cut', onCutModelCells, true)
     host.removeEventListener('drop', onDrop, true)
     host.removeEventListener('beforeinput', onBeforeInput, true)
   }
@@ -581,6 +1310,123 @@ function findBlockAtPointer(host: HTMLElement, ptr: { x: number; y: number }) {
   return block
 }
 
+function visibleCellsRect(block: HTMLElement): { top: number; bottom: number } | null {
+  const cells = [...block.querySelectorAll<HTMLElement>('th, td')].filter(
+    (cell) => cell.getBoundingClientRect().height > 0
+  )
+  if (!cells.length) return null
+  let top = Number.POSITIVE_INFINITY
+  let bottom = Number.NEGATIVE_INFINITY
+  for (const cell of cells) {
+    const rect = cell.getBoundingClientRect()
+    if (rect.top < top) top = rect.top
+    if (rect.bottom > bottom) bottom = rect.bottom
+  }
+  return { top, bottom }
+}
+
+function tableBlockDocRange(view: ProseView, block: HTMLElement): { from: number; to: number } | null {
+  try {
+    const raw = view.posAtDOM(block, 0)
+    const node = view.state.doc.nodeAt(raw)
+    if (node?.type.name === 'table') return { from: raw, to: raw + node.nodeSize }
+    const $pos = view.state.doc.resolve(raw)
+    for (let depth = $pos.depth; depth > 0; depth -= 1) {
+      if ($pos.node(depth).type.name === 'table') {
+        return { from: $pos.before(depth), to: $pos.after(depth) }
+      }
+    }
+  } catch {
+    /* 不在表格上 */
+  }
+  return null
+}
+
+function textPosBefore(view: ProseView, pos: number): number {
+  try {
+    return Selection.findFrom(view.state.doc.resolve(pos), -1, true)?.from ?? pos
+  } catch {
+    return pos
+  }
+}
+
+function textPosAfter(view: ProseView, pos: number): number {
+  try {
+    return Selection.findFrom(view.state.doc.resolve(pos), 1, true)?.from ?? pos
+  } catch {
+    return pos
+  }
+}
+
+/** 指针位置换算的选区范围是否真正碰到某个单元格 */
+function rangeTouchesCell(view: ProseView, host: HTMLElement, from: number, to: number): boolean {
+  const lo = Math.min(from, to)
+  const hi = Math.max(from, to)
+  for (const el of tableCellEls(host)) {
+    const range = cellDocRange(view, el)
+    if (range && rangesIntersect(lo, hi, range.from, range.to)) return true
+  }
+  return false
+}
+
+/**
+ * 指针落在表格块留白（padding / 工具条覆盖区）时，posAtCoords 可能静默给表尾位置，
+ * 拖选会把整张表都算进去。这里按可见单元格包围盒给出「表前 / 表后 / 夹进行内」的位置。
+ */
+function tableBlankPos(
+  view: ProseView,
+  block: HTMLElement,
+  x: number,
+  y: number
+): number | null {
+  const rect = visibleCellsRect(block)
+  const range = tableBlockDocRange(view, block)
+  if (!rect || !range) return null
+  if (y < rect.top) return textPosBefore(view, range.from)
+  if (y > rect.bottom) return textPosAfter(view, range.to)
+  const outer = block.getBoundingClientRect()
+  const cy = Math.min(Math.max(y, rect.top + 1), rect.bottom - 1)
+  const cx = Math.min(Math.max(x, outer.left + 1), outer.right - 1)
+  return view.posAtCoords({ left: cx, top: cy })?.pos ?? null
+}
+
+function pointerDocPos(view: ProseView, host: HTMLElement, ptr: { x: number; y: number }): number | null {
+  let hit = document.elementFromPoint(ptr.x, ptr.y)
+  let hitEl = hit instanceof Element ? hit : null
+  // 浮动工具条 / 手柄盖在正文上时，看下层的正文元素
+  if (hitEl && !hitEl.closest('.ProseMirror')) {
+    const under = document.elementsFromPoint(ptr.x, ptr.y).find((el) => el.closest('.ProseMirror'))
+    if (under instanceof Element) hitEl = under
+  }
+  const tableBlock = hitEl?.closest('.milkdown-table-block') as HTMLElement | null
+  const cellHit = hitEl?.closest('th, td')
+  if (tableBlock && !cellHit) {
+    const pos = tableBlankPos(view, tableBlock, ptr.x, ptr.y)
+    if (pos != null) return pos
+  }
+  const coords = view.posAtCoords({ left: ptr.x, top: ptr.y })
+  if (!coords) return null
+  /**
+   * 指针在表格外（上方空隙 / 工具条 / 下方空隙）时，posAtCoords 可能把位置落到表格内部、
+   * 表尾甚至表后位置。只要指针明显在表格上方，就不允许 head 超过表格起点；
+   * 明显在表格下方，就不允许 head 回到表格终点之前 —— 否则从段落拖到表头上沿会把整表选中。
+   */
+  for (const block of host.querySelectorAll<HTMLElement>('.milkdown-table-block')) {
+    const rect = visibleCellsRect(block)
+    const range = tableBlockDocRange(view, block)
+    if (!rect || !range) continue
+    if (ptr.y < rect.top - 1) {
+      if (coords.pos > range.from) return textPosBefore(view, range.from)
+      continue
+    }
+    if (ptr.y > rect.bottom + 1) {
+      if (coords.pos < range.to) return textPosAfter(view, range.to)
+      continue
+    }
+  }
+  return coords.pos
+}
+
 function docPosAtPointer(
   view: ProseView,
   host: HTMLElement,
@@ -598,8 +1444,7 @@ function docPosAtPointer(
     return base + Math.max(0, Math.min(node.textContent.length, off))
   }
   try {
-    const coords = view.posAtCoords({ left: ptr.x, top: ptr.y })
-    return coords?.pos ?? null
+    return pointerDocPos(view, host, ptr)
   } catch {
     return null
   }
@@ -651,13 +1496,21 @@ function takeProseFocus(view: ProseView) {
 function paintProseDomSelection(view: ProseView, from: number, to: number) {
   try {
     /**
+     * Range 必须按文档顺序给起点 / 终点：向上拖选时调用方传进来的 from（锚点在下）
+     * 会大于 to（指针在上），不排序的话 setEnd 落在 setStart 之前，浏览器会把选区
+     * 收成折叠光标 —— 表现就是「从代码块/表格往上拖到外面什么都没有」。
+     * 方向不影响高亮，持有选区的复制/删除用的是文档位置快照。
+     */
+    const lo = Math.min(from, to)
+    const hi = Math.max(from, to)
+    /**
      * 端点必须带「朝外」的 bias：块边界上的位置在 DOM 上有两个落点，
      * 默认那个会落到 contenteditable=false 的块**内部**。一旦原生选区的端点进了块内，
      * Chrome 会把被选中的文本片段「抬」成独立的一层画在块外面 ——
      * 屏幕上就是一行行错位的 "ar" / "i" 碎片。带 bias 才能落在块外。
      */
-    const a = view.domAtPos(from, 1)
-    const b = view.domAtPos(to, -1)
+    const a = view.domAtPos(lo, 1)
+    const b = view.domAtPos(hi, -1)
     const range = document.createRange()
     range.setStart(a.node, a.offset)
     range.setEnd(b.node, b.offset)
@@ -667,6 +1520,112 @@ function paintProseDomSelection(view: ProseView, from: number, to: number) {
     sel.addRange(range)
   } catch {
     /* 位置在块缝上时 domAtPos 会抛错，放弃这一次绘制 */
+  }
+}
+
+/** 文档位置是否落在某个表格里（含单元格） */
+function posInTable(doc: ProseNode, pos: number): boolean {
+  try {
+    const $pos = doc.resolve(pos)
+    for (let depth = $pos.depth; depth > 0; depth -= 1) {
+      if ($pos.node(depth).type.name === 'table') return true
+    }
+  } catch {
+    /* 越界位置当作不在表格里 */
+  }
+  return false
+}
+
+function tableRangeAtPos(doc: ProseNode, pos: number): { from: number; to: number } | null {
+  try {
+    const $pos = doc.resolve(pos)
+    for (let depth = $pos.depth; depth > 0; depth -= 1) {
+      if ($pos.node(depth).type.name === 'table') {
+        return { from: $pos.before(depth), to: $pos.after(depth) }
+      }
+    }
+  } catch {
+    /* 不在表格里 */
+  }
+  return null
+}
+
+/**
+ * 表格拖选的「表外正文」高亮。
+ *
+ * Chrome 在拖选起点位于单元格、终点在表外时，原生选区虽然数据上跨到了表外
+ * （getSelection 拿得到文字、getClientRects 也有矩形），但绘制时只画出单元格那半，
+ * 表外文字不上色（向下拖出时尤其明显）。这里用 CSS Custom Highlight API 单独给
+ * 表外那段文字上色：它不改 DOM、不改选区，Range 跟着文字排版自动走，滚动也不飘；
+ * 表格内被选中的单元格仍由整格染色负责，两层颜色不会叠在同一个文字上。
+ */
+const TABLE_DRAG_HIGHLIGHT = 'weft-drag-outside'
+
+type HighlightRegistryLike = {
+  set: (name: string, highlight: unknown) => void
+  delete: (name: string) => void
+}
+
+function highlightRegistry(): HighlightRegistryLike | null {
+  const css = (globalThis as unknown as { CSS?: { highlights?: HighlightRegistryLike } }).CSS
+  return css && css.highlights ? css.highlights : null
+}
+
+export function clearTableDragHighlight() {
+  try {
+    highlightRegistry()?.delete(TABLE_DRAG_HIGHLIGHT)
+  } catch {
+    /* 旧内核不支持时忽略 */
+  }
+}
+
+function tableDragOutsideRange(
+  view: ProseView,
+  anchorPos: number,
+  headPos: number
+): Range | null {
+  const doc = view.state.doc
+  const table = tableRangeAtPos(doc, anchorPos)
+  if (!table) return null
+  let from: number
+  let to: number
+  if (headPos >= anchorPos) {
+    if (headPos <= table.to) return null
+    from = textPosAfter(view, table.to)
+    to = headPos
+  } else {
+    if (headPos >= table.from) return null
+    from = headPos
+    to = textPosBefore(view, table.from)
+  }
+  if (!(to > from)) return null
+  try {
+    const a = view.domAtPos(from, 1)
+    const b = view.domAtPos(to, -1)
+    const range = document.createRange()
+    range.setStart(a.node, a.offset)
+    range.setEnd(b.node, b.offset)
+    return range
+  } catch {
+    return null
+  }
+}
+
+/** 给表格拖选的表外正文铺/清高亮；不支持 Highlight API 时静默跳过（原生选区仍生效） */
+function paintTableDragHighlight(view: ProseView, anchorPos: number, headPos: number) {
+  const registry = highlightRegistry()
+  const HighlightCtor = (globalThis as unknown as { Highlight?: new (range: Range) => unknown })
+    .Highlight
+  if (!registry || typeof HighlightCtor !== 'function') return
+  try {
+    const range = tableDragOutsideRange(view, anchorPos, headPos)
+    if (!range) {
+      registry.delete(TABLE_DRAG_HIGHLIGHT)
+      return
+    }
+    registry.set(TABLE_DRAG_HIGHLIGHT, new HighlightCtor(range))
+  } catch {
+    /* 位置在块缝上时忽略这一次上色 */
   }
 }
 
@@ -717,6 +1676,8 @@ export function beginDragSelectionAnchor(view: ProseView, host: HTMLElement) {
   cmOriginBlock = null
   holdSelectionAfterDrag = false
   crossDragSelection = null
+  cellDragSelection = null
+  clearCellTintStyle()
   const ptr = getEditorSelectPointer()
   dragAnchorDoc = ptr ? docPosAtPointer(view, host, ptr) : null
 }
@@ -741,9 +1702,35 @@ function ensureCmDragAnchor(view: ProseView, host: HTMLElement) {
  * 模型只覆盖正文那半，块本身由 `.weft-range-sel` 整块染色。
  */
 export function refreshCrossBlockSelectionHead(view: ProseView, host: HTMLElement) {
-  if (!isCmCrossBlockDrag()) return
   const ptr = getEditorSelectPointer()
   if (!ptr) return crossTrace('head:no-ptr')
+  if (!isCmCrossBlockDrag()) {
+    if (!isProseCrossBlockDrag()) return
+    /**
+     * 表格单元格内起手 → 拖到表格外：prosemirror-tables 会把跨格 / 跨表选区折回单元格内容，
+     * 浏览器原生选区也停在单元格里，表外正文只剩一个光标（「从表格往下/往上选不到外面」）。
+     * 这里按「锚点 → 指针」自己把原生选区铺到表外：被选中的单元格由整格染色的样式覆盖
+     * （`::selection` 透明），表外的正文由原生选区正常上色。不写模型，PM 观察器仍是冻结的。
+     */
+    const tableAnchor = dragAnchorDoc
+    if (tableAnchor == null) return
+    const doc = view.state.doc
+    if (!posInTable(doc, tableAnchor)) return
+    const hit = document.elementFromPoint(ptr.x, ptr.y)
+    const hitEl = hit instanceof Element ? hit : null
+    if (hitEl && hitEl.closest('.milkdown-table-block')) {
+      clearTableDragHighlight()
+      return
+    }
+    const rawHead = docPosAtPointer(view, host, ptr)
+    if (rawHead == null) return
+    const headPos = modelPosOutsideBlocks(doc, rawHead, tableAnchor <= rawHead ? -1 : 1)
+    if (headPos == null || headPos === tableAnchor) return
+    paintProseDomSelection(view, tableAnchor, headPos)
+    paintTableDragHighlight(view, tableAnchor, headPos)
+    crossTrace('prose:paint', { anchor: tableAnchor, head: rawHead, mapped: headPos })
+    return
+  }
   ensureCmDragAnchor(view, host)
   const anchor = cmAnchorDoc
   if (anchor == null) return crossTrace('head:no-anchor')
@@ -792,12 +1779,65 @@ export function refreshCrossBlockSelectionHead(view: ProseView, host: HTMLElemen
  * 松手：只把「跨了哪些块」记成一份文档位置快照，**不写模型**。
  * 写模型会把原生选区夹掉（端点落在 contenteditable=false 上），段落那半就没了。
  */
+/** 原生选区是否粘到了表格块（含 .table-wrapper / 单元格等任意内部节点） */
+function domSelectionTouchesTable(
+  host: HTMLElement,
+  sel: NonNullable<ReturnType<typeof document.getSelection>>
+): boolean {
+  const inTableBlock = (node: Node | null): boolean => {
+    if (!node) return false
+    const el = node.nodeType === 1 ? (node as Element) : node.parentElement
+    return !!el?.closest?.('.milkdown-table-block')
+  }
+  for (let i = 0; i < sel.rangeCount; i += 1) {
+    const range = sel.getRangeAt(i)
+    if (inTableBlock(range.startContainer) || inTableBlock(range.endContainer)) return true
+  }
+  let hit = false
+  host.querySelectorAll('.milkdown-table-block').forEach((block) => {
+    if (!hit && sel.containsNode(block, true)) hit = true
+  })
+  return hit
+}
+
+/**
+ * 兜底：某些拖选路径（或非标准 pointer 流程）没有走到本模块的跨块快照，但浏览器原生选区
+ * 却粘在表格块里、指针实际停在表格外（例如表格上方空隙）。按指针位置纠正原生选区。
+ */
+function normalizeStrayTableSelection(
+  view: ProseView,
+  host: HTMLElement,
+  ptr: { x: number; y: number } | null
+) {
+  if (!ptr) return
+  if (liveCellSelection(view) || liveCrossSelection(view)) return
+  const domSel = document.getSelection()
+  if (!domSel || domSel.isCollapsed) return
+  if (!domSelectionTouchesTable(host, domSel)) return
+  const hit = document.elementFromPoint(ptr.x, ptr.y)
+  if (hit instanceof Element && hit.closest('th, td')) return
+  const head = pointerDocPos(view, host, ptr)
+  if (head == null) return
+  let anchor: number | null = null
+  try {
+    if (domSel.anchorNode) anchor = view.posAtDOM(domSel.anchorNode, domSel.anchorOffset)
+  } catch {
+    anchor = null
+  }
+  if (anchor == null) return
+  if (rangeTouchesCell(view, host, anchor, head)) return
+  paintProseDomSelection(view, Math.min(anchor, head), Math.max(anchor, head))
+}
+
 export function finalizeProseCrossBlockSelection(view: ProseView, host: HTMLElement) {
   const wasProse = consumeProseCrossBlockDragEnded()
   const wasCm = consumeCmCrossBlockDragEnded()
   const ptr = getEditorSelectPointer()
   crossTrace('final', { wasProse, wasCm, ptr: ptr ? [Math.round(ptr.x), Math.round(ptr.y)] : null })
-  if (!wasProse && !wasCm) return
+  if (!wasProse && !wasCm) {
+    normalizeStrayTableSelection(view, host, ptr)
+    return
+  }
 
   const anchor = wasCm ? cmAnchorDoc : dragAnchorDoc
   const originBlock = wasCm ? cmOriginBlock : null
@@ -809,12 +1849,16 @@ export function finalizeProseCrossBlockSelection(view: ProseView, host: HTMLElem
   // 块内 → 块内：块内本来就是 CM 的字符级选区，不要卷进整块语义
   if (originBlock && ptr && pointerInBlock(originBlock)) {
     crossDragSelection = null
+    cellDragSelection = null
+    clearCellTintStyle()
     syncCodeBlocksInSelection(view, host)
     return
   }
 
   if (anchor == null || head == null || anchor === head) {
     crossDragSelection = null
+    cellDragSelection = null
+    clearCellTintStyle()
     syncCodeBlocksInSelection(view, host)
     return
   }
@@ -842,12 +1886,26 @@ export function finalizeProseCrossBlockSelection(view: ProseView, host: HTMLElem
    * 一解冻选区就当场缩水。这里只冻结、不接管复制 —— 表格文本让浏览器原生复制，
    * 比我们 `textBetween` 拼出来的更标准。
    */
-  const crossedStructure = crossed || crossesStructuralBlock(view, host, span)
+  const cellRanges = cellRangesForSelection(view, host, anchor, head)
+  /**
+   * 指针在表格外（例如拖回表格上方空隙）但浏览器原生选区还粘在表格上时，
+   * 按指针换算出的正文范围重铺一次原生选区。
+   * 注意终点可能落在 `.table-wrapper` / 表格块容器（不一定是单元格），所以按整个表格块判断。
+   */
+  if (!wasCm && !cellRanges.length && !rangeTouchesCell(view, host, anchor, head)) {
+    const domSel = document.getSelection()
+    if (domSel && !domSel.isCollapsed && domSelectionTouchesTable(host, domSel)) {
+      paintProseDomSelection(view, Math.min(anchor, head), Math.max(anchor, head))
+    }
+  }
+  const crossedStructure = crossed || cellRanges.length > 0
   holdSelectionAfterDrag = crossedStructure
 
   crossDragSelection = crossed
     ? { doc, from: span.from, to: span.to, deleteFrom, deleteTo }
     : null
+  cellDragSelection = cellRanges.length ? { doc, ranges: cellRanges, from: lo, to: hi } : null
+  if (!cellDragSelection) clearCellTintStyle()
 
   /**
    * 松手后补一次「只覆盖正文」的模型选区，等浏览器自己的默认动作跑完再写。
@@ -881,8 +1939,30 @@ export function finalizeProseCrossBlockSelection(view: ProseView, host: HTMLElem
     paintProseDomSelection(view, a, h)
   }
   if (!wasCm && a != null && h != null && a !== h) {
+    const tableDrag = !!cellDragSelection && cellDragSelection.doc === doc
     window.setTimeout(() => {
       if (view.state.doc !== doc) return
+      if (tableDrag) {
+        /**
+         * 表格内起手：模型里的跨表 TextSelection 会被 prosemirror-tables 的
+         * normalizeSelection 折回单元格，所以不走 dispatchTextSelection，
+         * 直接把「锚点 → 指针」铺进原生选区；表内被选中的单元格由整格染色负责。
+         */
+        if (!liveCellSelection(view)) return
+        const paintHead = modelPosOutsideBlocks(doc, head, anchor <= head ? -1 : 1) ?? head
+        takeProseFocus(view)
+        paintProseDomSelection(view, anchor, paintHead)
+        paintTableDragHighlight(view, anchor, paintHead)
+        if (import.meta.env.DEV) {
+          ;(globalThis as unknown as { __post?: unknown }).__post = {
+            tableDrag: true,
+            hasFocus: view.hasFocus(),
+            domLen: document.getSelection()?.toString().length ?? -1,
+            active: document.activeElement?.className,
+          }
+        }
+        return
+      }
       if (!crossDragSelection || crossDragSelection.doc !== doc) return
       /**
        * 必须无条件抢回焦点：焦点被浏览器塞进块内 CM 之后，PM 的 state 可能还留着
@@ -916,9 +1996,41 @@ export function syncCodeBlocksInSelection(view: ProseView, host: HTMLElement) {
   syncingBlocks = true
   try {
     syncBlocksNow(view, host)
+    syncCellsNow(view, host)
   } finally {
     syncingBlocks = false
   }
+}
+
+/** 整格选中染色：拖选过程中按实时范围算，松手后按快照算，普通整格选区（CellSelection）按模型算 */
+function syncCellsNow(view: ProseView, host: HTMLElement) {
+  const live = liveDragRange(view, host)
+  let selected: { from: number; to: number }[] = []
+  if (live) selected = cellRangesForSelection(view, host, live.from, live.to)
+  else {
+    const held = liveCellSelection(view)
+    if (held) selected = held.ranges
+    else {
+      const modelCells = modelCellSelection(view)
+      if (modelCells) selected = modelCells.ranges
+    }
+  }
+  const selectors: string[] = []
+  tableCellEls(host).forEach((el) => {
+    const range = cellDocRange(view, el)
+    if (!range) return
+    if (!selected.some((r) => rangesIntersect(r.from, r.to, range.from, range.to))) return
+    const sel = cellCssSelector(view, el)
+    if (sel) selectors.push(sel)
+  })
+  const style = cellTintStyleEl()
+  const css = !selectors.length
+    ? ''
+    : [
+        `${selectors.join(',\n')} { background-color: var(--selection) !important; }`,
+        `${selectors.map((sel) => `${sel}::selection, ${sel} *::selection`).join(',\n')} { background: transparent !important; color: inherit !important; }`,
+      ].join('\n')
+  if (style.textContent !== css) style.textContent = css
 }
 
 /**

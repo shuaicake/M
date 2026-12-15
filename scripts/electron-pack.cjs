@@ -41,7 +41,7 @@ function removeQuiet(target) {
   }
 }
 
-function cleanupRelease(dir) {
+function cleanupRelease(dir, keepPortable) {
   if (!fs.existsSync(dir)) return
   for (const name of ['builder-debug.yml', 'builder-effective-config.yaml']) {
     removeQuiet(path.join(dir, name))
@@ -53,6 +53,12 @@ function cleanupRelease(dir) {
       name.startsWith('win-unpacked.stale-') ||
       name.startsWith('build-')
     ) {
+      removeQuiet(path.join(dir, name))
+      continue
+    }
+    // 只打安装包时，release 里上次留下的便携版（M-0.1.0-x64.exe）已经过期：
+    // 和本次的 Setup 包不是同一份代码，留着只会让人误用旧版，直接清掉。
+    if (!keepPortable && /^M-(?!Setup-).+\.exe$/i.test(name)) {
       removeQuiet(path.join(dir, name))
     }
   }
@@ -100,6 +106,7 @@ if (result.status === 0 && output !== releaseDir) {
 }
 
 if (result.status === 0 && !dirOnly) {
-  cleanupRelease(output)
+  const buildsPortable = targetArg === 'portable' || targetArg === 'all'
+  cleanupRelease(output, buildsPortable)
 }
 process.exit(result.status ?? 1)

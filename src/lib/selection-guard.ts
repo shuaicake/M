@@ -35,6 +35,10 @@ function inEditorTarget(target: EventTarget | null) {
 
 /** 仅在选择文字区域按下才算拖选；滚动条 / 行号槽 / 工具栏按钮不算 */
 function isEditorTextPointerTarget(target: Element) {
+  // 行内公式浮层里的内层 ProseMirror 不是正文，不能被当成外层拖选起点
+  if (target.closest('.milkdown-latex-inline-edit')) return false
+  // 点击行内公式是进入编辑，不是拖选起点；否则 pointerup 同步会把公式选区改回文本选区
+  if (target.closest('span[data-type="math_inline"]')) return false
   // 工具栏上的按钮（复制、语言选择、折叠）不是文本：按在上面不该算「开始拖选」，
   // 否则刚拖出来的跨块选区会在按下那一刻就被作废，块头「复制」就读不到选区了。
   if (target.closest('button, .tools, .copy-button, .language-button, .weft-code-toggle')) {
@@ -142,9 +146,10 @@ export function installEditorSelectionGuard() {
     lastSelectPointer = { x: event.clientX, y: event.clientY }
     dragPointerStart = { x: event.clientX, y: event.clientY }
     crossDragMoved = false
-    const inCm = !!target.closest(
-      '.milkdown-code-block .codemirror-host, .milkdown-code-block .cm-editor'
-    )
+    // 只有真正可编辑的代码块才按「块内 CM 起手」处理；非聚焦的静态块里只是普通文字，
+    // 拖选按正文起手走，才能从块边界连续跨到正文。
+    const cmContent = target.closest('.milkdown-code-block .cm-content')
+    const inCm = !!cmContent && cmContent.getAttribute('contenteditable') === 'true'
     pmCrossBlockDrag = !inCm
     cmCrossBlockDrag = inCm
     document.documentElement.classList.toggle('weft-pm-drag-select', pmCrossBlockDrag)
@@ -178,8 +183,13 @@ export function installEditorSelectionGuard() {
     })
   }
 
-  const clearPointer = () => {
+  const clearPointer = (event?: Event) => {
     if (!pointerSelecting) return
+    // 松手位置以 pointerup 本身为准：快速拖动时它可能和最后一次 pointermove 不一致，
+    // 否则收尾会按旧坐标把表格算成整块选中
+    if (event instanceof PointerEvent && event.type === 'pointerup' && event.button === 0) {
+      lastSelectPointer = { x: event.clientX, y: event.clientY }
+    }
     proseCrossBlockDragEnded = pmCrossBlockDrag && crossDragMoved
     cmCrossBlockDragEnded = cmCrossBlockDrag && crossDragMoved
     selectionEndListeners.forEach((fn) => {

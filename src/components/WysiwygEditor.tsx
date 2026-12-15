@@ -9,7 +9,6 @@ import {
 import '@milkdown/crepe/theme/common/style.css'
 import 'katex/dist/katex.min.css'
 import { Crepe } from '@milkdown/crepe'
-import { setCodeMirrorTheme } from '@milkdown/crepe/feature/code-mirror'
 import { editorViewCtx, prosePluginsCtx } from '@milkdown/kit/core'
 import {
   AllSelection,
@@ -23,33 +22,32 @@ import {
 import { deleteSelection, joinBackward, lift, setBlockType, toggleMark, wrapIn } from '@milkdown/kit/prose/commands'
 import { keymap as proseKeymap } from '@milkdown/kit/prose/keymap'
 import { wrapInList } from '@milkdown/kit/prose/schema-list'
-import { TableMap, findTable, moveTableColumn, moveTableRow } from '@milkdown/kit/prose/tables'
 import type { Node as ProseNode } from '@milkdown/kit/prose/model'
 import type { EditorView as ProseEditorView } from '@milkdown/kit/prose/view'
 import { Decoration, DecorationSet } from '@milkdown/kit/prose/view'
 import { patchProseFromMarkdown, reconcileSerializedMarkdown, replaceAllPreservingUndo } from '../lib/prose-replace'
 import { EditorView, keymap } from '@codemirror/view'
 import { redo, undo } from '@milkdown/kit/prose/history'
-import { toggleComment } from '@codemirror/commands'
-import { EditorState, Prec, type Extension } from '@codemirror/state'
-import { LanguageDescription, LanguageSupport, StreamLanguage, syntaxHighlighting } from '@codemirror/language'
-import { tags as highlightTags } from '@lezer/highlight'
+import { TableMap } from '@milkdown/kit/prose/tables'
+import { restoreHistorySnapshot } from '../lib/prose-history-snapshot'
+import { isHistoryAppliedMarkdown, redoMarkdownDoc, undoMarkdownDoc } from '../lib/doc-history-actions'
+import { EditorState } from '@codemirror/state'
 import {
   addColumnAfter,
   addColumnBefore,
   addRowAfter,
   addRowBefore,
+  CellSelection,
   deleteColumn,
   deleteRow,
   deleteTable,
   goToNextCell,
   isInTable,
 } from '@milkdown/kit/prose/tables'
-import { weftCodeBlockSetup, setWeftProseViewGetter } from '../lib/cm/code-block-setup'
+import { setWeftProseViewGetter } from '../lib/cm/code-block-setup'
 import { openMarkdownLink } from '../lib/link-open'
 import { weftProseCaretPlugin } from '../lib/prose-caret'
 import { runCmMenuAction } from '../lib/cm/menu-actions'
-import { mermaidLanguage } from '../lib/cm/mermaid-lang'
 import { bridge } from '../lib/bridge'
 import { openImageLightbox } from '../lib/image-lightbox'
 import { imagePathInfo, revealImagePath } from '../lib/image-path'
@@ -64,15 +62,26 @@ import {
   writeClipboardText,
 } from '../lib/editor-clipboard'
 import {
+  activeHeldSelectionMarks,
+  activeInlineRanges,
+  applyLinkMarkToRanges,
   attachUnifiedCopy,
   beginDragSelectionAnchor,
   clearCrossBlockDragSelection,
   clearInactiveCodeBlockSelections,
   crossBlockCopyFor,
   crossBlockDeleteSelection,
+  crossCellDeleteSelection,
+  domProseBlockRange,
+  domSelectionRanges,
   finalizeProseCrossBlockSelection,
   freezeProseSelectionSync,
+  hasCellDragSelection,
   hasCrossBlockDragSelection,
+  hasHeldDragSelection,
+  heldProseBlockRange,
+  heldSelectionText,
+  isPosInHeldSelection,
   placeCaretFromBlankClick,
   placeCaretInCodeBlock,
   placeCaretInTableBlank,
@@ -81,6 +90,8 @@ import {
   shouldHoldSelectionAfterDrag,
   syncCodeBlocksInSelection,
   syncProseSelectionFromDom,
+  toggleDomSelectionMark,
+  toggleHeldInlineMark,
   unfreezeProseSelectionSync,
 } from '../lib/editor-copy'
 import {
@@ -107,8 +118,8 @@ import {
   weftBlockNodesFilter,
 } from '../lib/weft-block-handle'
 import { createWeftHistorySyncPlugin } from '../lib/prose-history-sync'
+import { WeftInlineMathTooltip } from '../lib/inline-math-tooltip'
 import { createWeftSelectionSpanPlugin } from '../lib/prose-selection-span'
-import { codeHighlight } from '../lib/code-highlight'
 import { DIAGRAM_PRESETS } from '../lib/diagrams'
 import {
   refreshMermaid,
@@ -132,6 +143,7 @@ import { installMilkdownSplitCodeBlockFix } from '../lib/milkdown-code-block-spl
 import { useWeft } from '../store'
 import { EditorMenu, type EditorAction } from './EditorMenu'
 import { ContextMenu } from './ContextMenu'
+import { NameDialog } from './NameDialog'
 import { getMarkdown } from '@milkdown/kit/utils'
 
 // 放在编辑器的懒加载模块里：入口不再为这个补丁提前拉取 crepe / codemirror
@@ -158,246 +170,32 @@ function wrapCodeBlockRenderPreview(
   }
 }
 
-/** 语言名（小写）→ 别名。选择器只看按钮上的名字，别名要靠这张表补上 */
-const languageAliasIndex = new Map<string, string[]>()
-
-function rememberLanguageAliases(languages: LanguageDescription[]) {
-  languageAliasIndex.clear()
-  for (const lang of languages) {
-    languageAliasIndex.set(
-      lang.name.toLowerCase(),
-      lang.alias.map((alias) => alias.toLowerCase())
-    )
-  }
-}
-
-/** 按名称、单词或别名的开头匹配，避免 bas 命中 WebAssembly 这种夹在单词中间的片段 */
-function languageNameMatches(name: string, query: string) {
-  const q = query.trim().toLowerCase()
-  if (!q) return true
-  const raw = name.trim()
-  const n = raw.toLowerCase()
-  if (n.startsWith(q)) return true
-  const tokens = raw
-    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter(Boolean)
-  if (tokens.some((part) => part.startsWith(q))) return true
-  const aliases = languageAliasIndex.get(n) ?? []
-  return aliases.some((alias) => alias.startsWith(q))
-}
-
-/** shell 模式自己不带 token 表，不补上的话 keyword/string 都落不成颜色，整段看起来像没高亮 */
-const shellTokenTable = {
-  atom: highlightTags.bool,
-  keyword: highlightTags.keyword,
-  builtin: highlightTags.standard(highlightTags.variableName),
-  number: highlightTags.number,
-  string: highlightTags.string,
-  comment: highlightTags.comment,
-  operator: highlightTags.operator,
-  attribute: highlightTags.attributeName,
-  def: highlightTags.definition(highlightTags.variableName),
-  quote: highlightTags.string,
-  meta: highlightTags.meta,
-}
-
-function loadShellSupport() {
-  return import('@codemirror/legacy-modes/mode/shell').then((mode) => {
-    const base = mode.shell
-    return new LanguageSupport(
-      StreamLanguage.define({
-        name: base.name,
-        startState: base.startState,
-        token: base.token,
-        blankLine: base.blankLine,
-        copyState: base.copyState,
-        indent: base.indent,
-        languageData: base.languageData,
-        tokenTable: shellTokenTable,
-      }),
-    )
-  })
-}
-
-function loadEditorLanguages(): Promise<LanguageDescription[]> {
-  return import('@codemirror/language-data').then((mod) => {
-    const bash = LanguageDescription.of({
-      name: 'Bash',
-      alias: ['bash', 'sh', 'shell', 'zsh'],
-      extensions: ['sh', 'bash', 'zsh'],
-      load: loadShellSupport,
-    })
-    const rest = mod.languages.filter((lang) => lang.name !== 'Shell')
-    const languages = [mermaidLanguage, bash, ...rest]
-    rememberLanguageAliases(languages)
-    return languages
-  })
-}
-
-/** 没有语言数据的纯文本块，Ctrl+/ 退回按 // 切换 */
-function togglePlainComment(view: EditorView) {
-  const { state } = view
-  const { from, to } = state.selection.main
-  const start = state.doc.lineAt(from).number
-  const end = state.doc.lineAt(to).number
-  const changes: { from: number; to?: number; insert?: string }[] = []
-  for (let number = start; number <= end; number += 1) {
-    const line = state.doc.line(number)
-    const text = line.text
-    if (!text.trim()) continue
-    const indent = text.length - text.trimStart().length
-    if (text.trimStart().startsWith('//')) {
-      const at = line.from + indent
-      const after = text[indent + 2] === ' ' ? 3 : 2
-      changes.push({ from: at, to: at + after })
-    } else {
-      changes.push({ from: line.from + indent, insert: '// ' })
-    }
-  }
-  if (!changes.length) return false
-  view.dispatch({ changes })
-  return true
-}
-
-/** 代码块 Ctrl+/：有语言数据按语言注释，没有就按 // */
-function toggleCodeComment(view: EditorView) {
-  return toggleComment(view) || togglePlainComment(view)
-}
-
-/** 代码块里的 CodeMirror 主题：跟正文共用纸墨配色，替换掉 Crepe 默认的 oneDark */
-const codeBlockTheme = EditorView.theme({
-  '&': { backgroundColor: 'transparent', color: 'var(--code-fg)' },
-  '.cm-scroller': { fontFamily: 'var(--font-mono)', lineHeight: '1.72' },
-  '.cm-content': {
-    caretColor: 'var(--accent)',
-    padding: '0',
-    minHeight: '1.72em',
-    textAlign: 'left',
-  },
-  '.cm-line': { padding: '0', textAlign: 'left', textDecoration: 'none' },
-  '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--accent)' },
-  '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': {
-    backgroundColor: 'var(--code-selection)',
-  },
-  '.cm-activeLine': { backgroundColor: 'transparent' },
-  '.cm-gutters': { backgroundColor: 'transparent', color: 'var(--text-3)', border: 'none' },
-  '.cm-panels': { backgroundColor: 'var(--panel-2)', color: 'var(--text)' },
-  '.cm-tooltip.cm-tooltip-autocomplete': {
-    minWidth: '0',
-    width: 'max-content',
-    maxWidth: 'min(16rem, 92vw)',
-    padding: '4px 5px',
-  },
-  '.cm-tooltip-autocomplete > ul': {
-    minWidth: '0',
-    width: 'max-content',
-    maxWidth: 'min(16rem, 92vw)',
-  },
-  '.cm-completionIcon': { display: 'none', width: '0', margin: '0', padding: '0' },
-})
-
-function weftCodeBlockExtensionPack(): Extension[] {
-  return [
-    ...weftCodeBlockSetup(codeBlockTheme),
-    syntaxHighlighting(codeHighlight, { fallback: false }),
-    EditorState.tabSize.of(2),
-    Prec.highest(keymap.of([{ key: 'Mod-/', run: toggleCodeComment }])),
-  ]
-}
-
-/** Crepe 构造里 lodash defaultsDeep 会把 theme 数组合并进默认 oneDark；须在 create 之后调用 */
-function applyWeftCodeBlockMirrorTheme(crepe: Crepe) {
-  const pack = () => weftCodeBlockExtensionPack()
-  crepe.editor.action(setCodeMirrorTheme(codeBlockTheme))
-  crepe.editor.action((ctx) => {
-    ctx.update(codeBlockConfig.key, (prev) => ({
-      ...prev,
-      extensions: pack(),
-    }))
-  })
-}
-
-function TableIcon({ name }: { name: string }) {
-  const common = {
-    fill: 'none',
-    stroke: 'currentColor',
-    strokeWidth: 1.6,
-    strokeLinecap: 'round' as const,
-    strokeLinejoin: 'round' as const,
-  }
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" {...common}>
-      {name === 'row-before' ? (
-        <>
-          <rect x="3" y="13" width="18" height="8" rx="1.6" />
-          <path d="M12 3v6M9.2 5.8 12 3l2.8 2.8" />
-        </>
-      ) : null}
-      {name === 'row-after' ? (
-        <>
-          <rect x="3" y="3" width="18" height="8" rx="1.6" />
-          <path d="M12 21v-6M9.2 18.2 12 21l2.8-2.8" />
-        </>
-      ) : null}
-      {name === 'col-before' ? (
-        <>
-          <rect x="13" y="3" width="8" height="18" rx="1.6" />
-          <path d="M3 12h6M5.8 9.2 3 12l2.8 2.8" />
-        </>
-      ) : null}
-      {name === 'col-after' ? (
-        <>
-          <rect x="3" y="3" width="8" height="18" rx="1.6" />
-          <path d="M21 12h-6M18.2 9.2 21 12l-2.8 2.8" />
-        </>
-      ) : null}
-      {name === 'row-delete' ? (
-        <>
-          <rect x="3" y="4" width="18" height="16" rx="1.6" />
-          <path d="M3 12h18M9 17h6" />
-        </>
-      ) : null}
-      {name === 'col-delete' ? (
-        <>
-          <rect x="4" y="3" width="16" height="18" rx="1.6" />
-          <path d="M12 3v18M17 9v6" />
-        </>
-      ) : null}
-      {name === 'header' ? (
-        <>
-          <rect x="3" y="4" width="18" height="16" rx="1.6" />
-          <path d="M3 9h18" />
-          <rect x="3" y="4" width="18" height="5" fill="currentColor" stroke="none" opacity="0.28" />
-        </>
-      ) : null}
-      {name === 'table-delete' ? (
-        <>
-          <path d="M4 7h16M9.5 7V4.8h5V7" />
-          <path d="M6.4 7l1 12.4h9.2l1-12.4" />
-          <path d="M10 11v4.6M14 11v4.6" />
-        </>
-      ) : null}
-      {name === 'table-grid' ? (
-        <>
-          <rect x="3" y="3" width="18" height="18" rx="1.8" />
-          <path d="M3 9.2h18M3 15.4h18M9.2 3v18M15.4 3v18" />
-        </>
-      ) : null}
-      {name === 'more' ? (
-        <>
-          <circle cx="12" cy="5" r="1.6" fill="currentColor" stroke="none" />
-          <circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none" />
-          <circle cx="12" cy="19" r="1.6" fill="currentColor" stroke="none" />
-        </>
-      ) : null}
-      {name === 'align-left' ? <path d="M4 6h16M4 10h10M4 14h16M4 18h10" /> : null}
-      {name === 'align-center' ? <path d="M4 6h16M7 10h10M4 14h16M7 18h10" /> : null}
-      {name === 'align-right' ? <path d="M4 6h16M10 10h10M4 14h16M10 18h10" /> : null}
-    </svg>
-  )
-}
+import {
+  applyWeftCodeBlockMirrorTheme,
+  codeBlockTheme,
+  codeMirrorOfBlock,
+  languageNameMatches,
+  loadEditorLanguages,
+  setCodeBlockEditable,
+  syncCodeBlockLanguageLabels,
+  syncCodeFoldButtons,
+  toggleCodeComment,
+  weftCodeBlockExtensionPack,
+} from '../lib/weft-code-block-cm'
+import {
+  currentCellIndex,
+  locateTable,
+  reorderTable,
+  selectTableCell,
+  setColumnAlignment,
+  shiftColumn,
+  shiftRow,
+  tableMapSize,
+} from '../lib/prose-table-ops'
+import { hintSelectAllNext, selectAllSteps, snapTextPos, type SelectStep } from '../lib/prose-select-all'
+import { mimeOf, readAsDataURL } from '../lib/image-data'
+import { activeEditorActions } from '../lib/prose-active-actions'
+import { TableIcon } from './TableIcon'
 
 interface Props {
   path: string
@@ -412,130 +210,6 @@ interface Props {
   onProseMirrorRoot?: (root: HTMLElement | null) => void
   /** 分屏左侧改稿时暂停 replaceAll，避免右侧闪动 / 滚到顶 */
   pauseRemoteSync?: boolean
-}
-
-function readAsDataURL(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(String(reader.result || ''))
-    reader.onerror = () => reject(reader.error)
-    reader.readAsDataURL(file)
-  })
-}
-
-function mimeOf(path: string) {
-  const ext = path.split('.').pop()?.toLowerCase() || 'png'
-  if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg'
-  if (ext === 'gif') return 'image/gif'
-  if (ext === 'webp') return 'image/webp'
-  if (ext === 'svg') return 'image/svg+xml'
-  return 'image/png'
-}
-
-/**
- * 语言为空时给代码块挂 data-weft-lang=""：Milkdown 固定把空语言渲染成 "Text"，
- * 看起来像已经选了一种语言，这里交给 CSS 换成灰色占位。
- */
-function syncCodeBlockLanguageLabels(host: HTMLElement) {
-  host.querySelectorAll<HTMLElement>('.milkdown-code-block').forEach((block) => {
-    const desc = (block as unknown as { pmViewDesc?: { node?: { attrs?: { language?: unknown } } } })
-      .pmViewDesc
-    const language = typeof desc?.node?.attrs?.language === 'string' ? desc.node.attrs.language : ''
-    // 节点视图还没建好时 attr 是 undefined，也要落成 ''，否则占位样式永远不生效
-    if (block.dataset.weftLang !== language) block.dataset.weftLang = language
-  })
-}
-
-/** 代码块左上角的折叠按钮（保留语言与复制工具条，隐藏代码区域） */
-function syncCodeFoldButtons(host: HTMLElement, getView: () => ProseEditorView | null) {
-  host.querySelectorAll<HTMLElement>('.milkdown-code-block').forEach((block) => {
-    let button = block.querySelector<HTMLButtonElement>('.weft-code-fold')
-    if (!button) {
-      button = document.createElement('button')
-      button.type = 'button'
-      button.className = 'weft-code-fold'
-      button.innerHTML =
-        '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>'
-      button.addEventListener('mousedown', (event) => event.preventDefault())
-      button.addEventListener('click', (event) => {
-        event.preventDefault()
-        event.stopPropagation()
-        const view = getView()
-        if (!view || view.isDestroyed) return
-        const pos = blockPosByIdentity(view, block)
-        if (pos == null) return
-        const nextCollapsed = !block.classList.contains('weft-code-collapsed')
-        button!.classList.toggle('is-collapsed', nextCollapsed)
-        button!.title = nextCollapsed ? '展开代码' : '收起代码'
-        view.dispatch(view.state.tr.setMeta(codeFoldKey, pos))
-      })
-    }
-    const collapsed = block.classList.contains('weft-code-collapsed')
-    block.dataset.weftFoldLabel = block.dataset.weftLang || '代码'
-    // 箭头固定浮在代码块左上角，不进右侧工具条
-    if (button.parentElement !== block) block.appendChild(button)
-    button.classList.add('is-floating')
-    if (button.classList.contains('is-collapsed') !== collapsed) {
-      button.classList.toggle('is-collapsed', collapsed)
-    }
-    const title = collapsed ? '展开代码' : '收起代码'
-    if (button.title !== title) button.title = title
-  })
-}
-
-/**
- * Ctrl+A 逐级选择（参照飞书）：当前块 → 容器（单元格 → 表格 / 列表项 → 列表 / 引用块）→ 全文。
- * 已被当前选区覆盖的层级直接跳过；会话内只提示一次「再按一次选全文」。
- */
-interface SelectStep {
-  from: number
-  to: number
-}
-
-/** 块边界不是合法的文本端点：向前 / 向后挪进最近的文本块 */
-function snapTextPos(doc: ProseEditorState['doc'], pos: number, dir: 1 | -1): number | null {
-  let next = pos
-  for (let i = 0; i < 8; i += 1) {
-    if (next < 0 || next > doc.content.size) return null
-    if (doc.resolve(next).parent.inlineContent) return next
-    next += dir
-  }
-  return null
-}
-
-function selectAllSteps(state: ProseEditorState): SelectStep[] {
-  const doc = state.doc
-  const $head = state.selection.$head
-  const steps: SelectStep[] = []
-
-  let blockDepth = $head.depth
-  while (blockDepth > 0 && !$head.node(blockDepth).isTextblock) blockDepth -= 1
-  if (blockDepth > 0) {
-    steps.push({ from: $head.before(blockDepth) + 1, to: $head.after(blockDepth) - 1 })
-  }
-
-  // 容器层级由内向外：单元格 → 表格、列表项 → 列表、引用块
-  for (let depth = blockDepth - 1; depth > 0; depth -= 1) {
-    const name = $head.node(depth).type.name
-    if (name === 'table_cell' || name === 'table_header') {
-      steps.push({ from: $head.before(depth) + 1, to: $head.after(depth) - 1 })
-    } else if (name === 'table' || name === 'bullet_list' || name === 'ordered_list') {
-      steps.push({ from: $head.before(depth), to: $head.after(depth) })
-    } else if (name === 'list_item' || name === 'blockquote') {
-      steps.push({ from: $head.before(depth) + 1, to: $head.after(depth) - 1 })
-    }
-  }
-
-  steps.push({ from: 0, to: doc.content.size })
-  return steps
-}
-
-let selectAllHintShown = false
-function hintSelectAllNext() {
-  if (selectAllHintShown) return
-  selectAllHintShown = true
-  const mod = /mac/i.test(navigator.platform) ? '⌘' : 'Ctrl'
-  useWeft.getState().showToast(`连续按下 ${mod} + A 以选中全文`)
 }
 
 function joinPath(dir: string, relative: string) {
@@ -554,213 +228,6 @@ function joinPath(dir: string, relative: string) {
     stack.push(part)
   })
   return stack.join('/')
-}
-
-/** 行列以文档里的表格节点为准，不数页面上的格子，避免把手和空行被算进去。 */
-function locateTable(state: ProseEditorState) {
-  const selection = state.selection
-  if (selection instanceof NodeSelection && selection.node.type.spec.tableRole === 'table') {
-    return { node: selection.node, start: selection.from + 1 }
-  }
-  const found = findTable(selection.$from)
-  if (!found) return null
-  return { node: found.node, start: found.start }
-}
-
-function tableMapSize(state: ProseEditorState) {
-  const located = locateTable(state)
-  if (!located) return null
-  const map = TableMap.get(located.node)
-  return { rows: map.height, cols: map.width }
-}
-
-function currentCellIndex(state: ProseEditorState) {
-  const located = locateTable(state)
-  if (!located) return null
-  const map = TableMap.get(located.node)
-  const $from = state.selection.$from
-  for (let depth = $from.depth; depth > 0; depth -= 1) {
-    const role = $from.node(depth).type.spec.tableRole
-    if (role !== 'cell' && role !== 'header_cell') continue
-    const rect = map.findCell($from.before(depth) - located.start)
-    return { row: rect.top, col: rect.left, rows: map.height, cols: map.width }
-  }
-  return null
-}
-
-/**
- * GFM 表格的对齐是按列存储的（以表头单元格为准，keepTableAlignPlugin 会把表头同步到整列），
- * 直接改光标所在单元格会被插件立刻还原，所以对齐命令统一写到当前列的表头。
- */
-function setColumnAlignment(alignment: 'left' | 'center' | 'right'): Command {
-  return (state, dispatch) => {
-    const cell = currentCellIndex(state)
-    const located = locateTable(state)
-    if (!cell || !located) return false
-    const headerPos =
-      located.start + TableMap.get(located.node).positionAt(0, cell.col, located.node)
-    const header = state.doc.nodeAt(headerPos)
-    if (!header || header.attrs.alignment === alignment) return false
-    dispatch?.(state.tr.setNodeMarkup(headerPos, undefined, { ...header.attrs, alignment }))
-    return true
-  }
-}
-
-function shiftRow(delta: number): Command {
-  return (state, dispatch) => {
-    const cell = currentCellIndex(state)
-    if (!cell) return false
-    const to = cell.row + delta
-    if (to < 0 || to >= cell.rows) return false
-    return moveTableRow({ from: cell.row, to, select: false, pos: state.selection.from })(state, dispatch)
-  }
-}
-
-function shiftColumn(delta: number): Command {
-  return (state, dispatch) => {
-    const cell = currentCellIndex(state)
-    if (!cell) return false
-    const to = cell.col + delta
-    if (to < 0 || to >= cell.cols) return false
-    return moveTableColumn({ from: cell.col, to, select: false, pos: state.selection.from })(state, dispatch)
-  }
-}
-
-function tableFromElement(view: ProseEditorView, tableEl: HTMLTableElement) {
-  let inside = -1
-  try {
-    inside = view.posAtDOM(tableEl, 0)
-  } catch {
-    return null
-  }
-  if (inside < 0) return null
-  const $pos = view.state.doc.resolve(inside)
-  for (let depth = $pos.depth; depth > 0; depth -= 1) {
-    const node = $pos.node(depth)
-    if (node.type.spec.tableRole === 'table') {
-      return { node, pos: $pos.before(depth), start: $pos.start(depth) }
-    }
-  }
-  return null
-}
-
-/** 先把光标放进这张表，再移动。命令靠当前选区认表，光标在外面时会直接失败。 */
-function reorderTable(view: ProseEditorView, tableEl: HTMLTableElement, kind: 'row' | 'col', from: number, to: number) {
-  if (from === to) return false
-  const found = tableFromElement(view, tableEl)
-  if (!found) return false
-  const map = TableMap.get(found.node)
-  if (from < 0 || to < 0) return false
-  if (kind === 'row' && (from >= map.height || to >= map.height)) return false
-  if (kind === 'col' && (from >= map.width || to >= map.width)) return false
-  const cell = found.start + map.positionAt(kind === 'row' ? from : 0, kind === 'col' ? from : 0, found.node) + 1
-  try {
-    view.dispatch(view.state.tr.setSelection(TextSelection.near(view.state.doc.resolve(cell))))
-  } catch {
-    return false
-  }
-  const command =
-    kind === 'row'
-      ? moveTableRow({ from, to, select: false, pos: cell })
-      : moveTableColumn({ from, to, select: false, pos: cell })
-  if (command(view.state, view.dispatch, view)) return true
-  const located = findTable(view.state.selection.$from)
-  if (!located) return false
-  const node = located.node
-  const pos = located.pos
-  if (kind === 'row') {
-    if (from >= node.childCount || to >= node.childCount) return false
-    const rows: ProseNode[] = []
-    for (let index = 0; index < node.childCount; index += 1) rows.push(node.child(index))
-    const [moved] = rows.splice(from, 1)
-    rows.splice(to, 0, moved)
-    view.dispatch(view.state.tr.replaceWith(pos, pos + node.nodeSize, node.type.create(node.attrs, rows, node.marks)))
-    return true
-  }
-  const width = TableMap.get(node).width
-  if (from >= width || to >= width) return false
-  if (!Array.from({ length: node.childCount }, (_, index) => node.child(index).childCount === width).every(Boolean)) {
-    return false
-  }
-  const rows: ProseNode[] = []
-  for (let rowIndex = 0; rowIndex < node.childCount; rowIndex += 1) {
-    const row = node.child(rowIndex)
-    const cells: ProseNode[] = []
-    for (let cellIndex = 0; cellIndex < row.childCount; cellIndex += 1) cells.push(row.child(cellIndex))
-    const [moved] = cells.splice(from, 1)
-    cells.splice(to, 0, moved)
-    rows.push(row.type.create(row.attrs, cells, row.marks))
-  }
-  view.dispatch(view.state.tr.replaceWith(pos, pos + node.nodeSize, node.type.create(node.attrs, rows, node.marks)))
-  return true
-}
-
-function selectTableCell(view: ProseEditorView, row: number, col: number) {
-  const located = locateTable(view.state)
-  if (!located) return false
-  const map = TableMap.get(located.node)
-  const r = Math.max(0, Math.min(map.height - 1, row))
-  const c = Math.max(0, Math.min(map.width - 1, col))
-  const pos = located.start + map.positionAt(r, c, located.node) + 1
-  try {
-    const selection = TextSelection.near(view.state.doc.resolve(pos))
-    view.dispatch(view.state.tr.setSelection(selection))
-    return true
-  } catch {
-    return false
-  }
-}
-
-function activeEditorActions(state: ProseEditorState): EditorAction[] {
-  const out: EditorAction[] = []
-  const { schema, selection } = state
-  const { $from, empty } = selection
-  const markAt = (name: string) => {
-    const type = schema.marks[name]
-    if (!type) return false
-  const { from, to } = selection
-    return empty ? !!type.isInSet($from.marks()) : state.doc.rangeHasMark(from, to, type)
-  }
-  if (markAt('strong')) out.push('bold')
-  if (markAt('em')) out.push('italic')
-  if (markAt('strike_through')) out.push('strike')
-  if (markAt('code_inline')) out.push('code')
-  if (markAt('link')) out.push('link')
-  if (!empty) {
-    state.doc.nodesBetween(selection.from, selection.to, (node) => {
-      if (node.type === schema.nodes.math_inline) out.push('math-inline')
-    })
-  } else if ($from.parent.type === schema.nodes.math_inline) {
-    out.push('math-inline')
-  }
-  for (let depth = $from.depth; depth > 0; depth -= 1) {
-    const node = $from.node(depth)
-    const name = node.type.name
-    if (name === 'heading') {
-      const level = Number(node.attrs.level) || 1
-      if (level >= 1 && level <= 6) out.push(`h${level}` as EditorAction)
-      break
-    }
-    if (name === 'paragraph') {
-      out.push('paragraph')
-      break
-    }
-    if (name === 'blockquote') {
-      out.push('quote')
-      break
-    }
-    if (name === 'code_block') {
-      out.push('codeblock')
-      break
-    }
-  }
-  for (let depth = $from.depth; depth > 0; depth -= 1) {
-    const node = $from.node(depth)
-    if (node.type.name === 'bullet_list') out.push('bullet')
-    if (node.type.name === 'ordered_list') out.push('ordered')
-    if (node.type === schema.nodes.list_item && node.attrs.checked != null) out.push('task')
-  }
-  return [...new Set(out)]
 }
 
 export function WysiwygEditor({
@@ -813,8 +280,21 @@ export function WysiwygEditor({
     active: EditorAction[]
     mode?: 'doc' | 'code'
   } | null>(null)
+  const [linkDialog, setLinkDialog] = useState<
+    | { kind: 'prose'; ranges: { from: number; to: number }[] }
+    | { kind: 'cm'; label: string; apply: (href: string) => void }
+    | null
+  >(null)
   /** 右键菜单若来自代码块，记下那一个 CodeMirror，动作要作用在它上面 */
   const menuCmRef = useRef<EditorView | null>(null)
+  /** 行内公式源码浮层实例：Esc 取消时用它记下的撤销栈快照整体回滚 */
+  const inlineMathRef = useRef<WeftInlineMathTooltip | null>(null)
+  /**
+   * 行内公式源码编辑会话：期间 PM 的实时写回不往 store 发（避免把草稿记进统一历史），
+   * 提交（Enter / 失焦）时由 mathFlushRef 一次性发出最终 markdown；取消（Esc）什么都不发。
+   */
+  const mathEditingRef = useRef(false)
+  const mathFlushRef = useRef<((raw: string) => void) | null>(null)
   /** 六点抓手点击后打开的块操作菜单；pos 为块起始位置 */
   const [blockMenu, setBlockMenu] = useState<{ x: number; y: number; pos: number } | null>(null)
   const [rowGrips, setRowGrips] = useState<{ index: number; x: number; y: number }[]>([])
@@ -1380,36 +860,53 @@ export function WysiwygEditor({
       fromDoc ?? { rows: table.rows.length, cols: table.rows[0]?.cells.length ?? 0 }
     )
     const box = table.getBoundingClientRect()
-    if (box.width < 40 || box.bottom < 24 || box.top > window.innerHeight - 8) {
+    const scroller = scrollRef.current
+    const scRect = scroller?.getBoundingClientRect() ?? null
+    const visibleTop = scRect ? scRect.top : 0
+    const visibleBottom = scRect ? scRect.bottom : window.innerHeight
+    const visibleLeft = scRect ? scRect.left : 0
+    const visibleRight = scRect ? scRect.right : window.innerWidth
+    if (box.width < 40 || box.bottom <= visibleTop + 1 || box.top >= visibleBottom - 1) {
       setTableBar(null)
       setRowGrips([])
       setColGrips([])
       return
     }
     const width = Math.round(box.width)
+    // 工具条视觉位置在 style.top 上方 (高度 + 6px 间距)；表格顶部滚出可视区时直接隐藏，不跟着吸顶下移
+    const barVisualOffset = 28 + 6
+    if (box.top - barVisualOffset < visibleTop + 4) {
+      setTableBar(null)
+      setRowGrips([])
+      setColGrips([])
+      return
+    }
     const bar = {
-      left: Math.round(Math.max(8, Math.min(box.left, window.innerWidth - width - 8))),
-      // 胶囊在表格上方 6px，贴顶时留出高度避免被裁切
-      top: Math.max(36, Math.round(box.top)),
+      left: Math.round(Math.max(visibleLeft + 8, Math.min(box.left, Math.max(visibleLeft + 8, visibleRight - width - 8)))),
+      top: Math.round(box.top),
       width,
     }
     setTableBar((prev) =>
       prev && prev.left === bar.left && prev.top === bar.top && prev.width === bar.width ? prev : bar
     )
     setRowGrips(
-      Array.from(table.rows).map((row, index) => {
-        const rect = row.getBoundingClientRect()
-        return { index, x: Math.round(rect.left - 18), y: Math.round(rect.top + rect.height / 2) }
-      })
+      Array.from(table.rows)
+        .map((row, index) => {
+          const rect = row.getBoundingClientRect()
+          return { index, x: Math.round(rect.left - 18), y: Math.round(rect.top + rect.height / 2) }
+        })
+        .filter((grip) => grip.y >= visibleTop + 8 && grip.y <= visibleBottom - 8)
     )
     const head = table.rows[0]
     setColGrips(
       head
-        ? Array.from(head.cells).map((cell, index) => {
-            const rect = cell.getBoundingClientRect()
-            // 贴在表格上沿的边线上，不要缩进到表头单元格里
-            return { index, x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top) }
-          })
+        ? Array.from(head.cells)
+            .map((cell, index) => {
+              const rect = cell.getBoundingClientRect()
+              // 贴在表格上沿的边线上，不要缩进到表头单元格里
+              return { index, x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top) }
+            })
+            .filter((grip) => grip.x >= visibleLeft && grip.x <= visibleRight && grip.y >= visibleTop + 2 && grip.y <= visibleBottom - 4)
         : []
     )
   }, [])
@@ -1650,6 +1147,30 @@ export function WysiwygEditor({
 
       /** 必须在 LaTeX 等 feature 之后覆盖，否则 latex 会走内置 KaTeX HTML 而不是 weft-formula */
       crepe.editor.config((ctx) => {
+        // 覆盖 Crepe 行内公式浮层：源码编辑直接走正文事务，撤销/重做与正文共用一套历史
+        ctx.set(
+          'INLINE_LATEX_TOOLTIP_SPEC' as unknown as Parameters<typeof ctx.set>[0],
+          {
+            view: (view: ProseEditorView) => {
+              const tip = new WeftInlineMathTooltip(view, {
+                onSessionChange: (active) => {
+                  if (active) {
+                    mathEditingRef.current = true
+                    return
+                  }
+                  // 会话没走 commitMathEditor 就结束了（如选区被外部改走）：把已写进 PM 的值收口发出
+                  if (mathEditingRef.current) {
+                    mathEditingRef.current = false
+                    const crepeNow = crepeRef.current
+                    if (crepeNow) mathFlushRef.current?.(crepeNow.getMarkdown())
+                  }
+                },
+              })
+              inlineMathRef.current = tip
+              return tip
+            },
+          } as unknown as Parameters<typeof ctx.set>[1]
+        )
         ctx.update(prosePluginsCtx, (prev) => [
           ...prev,
           weftProseCaretPlugin(),
@@ -1667,16 +1188,23 @@ export function WysiwygEditor({
         }))
       })
 
+    /** 把 PM 当前的 markdown 发给上层（分屏时先按行对账，避免重排表格空格） */
+    const emitMarkdownToStore = (raw: string) => {
+      if (initializing || trackRef.current) return
+      const out = splitPaneRef.current ? reconcileSerializedMarkdown(lastEmitted.current, raw) : raw
+      if (out === lastEmitted.current) return
+      localEditUntilRef.current = Date.now() + 4000
+      lastEmitted.current = out
+      onChangeRef.current(out)
+    }
+    mathFlushRef.current = emitMarkdownToStore
+
     crepe.on((listener) => {
       listener.markdownUpdated((_ctx, next) => {
-        if (initializing) return
-        if (trackRef.current) return
-        /** 分屏：序列化会重排表格空格，只把真正的文字改动写回源码 */
-        const out = splitPaneRef.current ? reconcileSerializedMarkdown(lastEmitted.current, next) : next
-        if (out === lastEmitted.current) return
-        localEditUntilRef.current = Date.now() + 4000
-        lastEmitted.current = out
-        onChangeRef.current(out)
+        // 行内公式源码编辑中：草稿式实时写回先不发；提交时由 commitMathEditor 一次性 flush，
+        // 取消时什么都不发——store 与统一撤销栈里都不会出现被取消的编辑。
+        if (mathEditingRef.current) return
+        emitMarkdownToStore(next)
       })
       listener.selectionUpdated((ctx, selection) => {
         if (disposed || !selection) return
@@ -1798,7 +1326,7 @@ export function WysiwygEditor({
         })
         // Ctrl+A 逐级选择：必须排在 Milkdown 的基础 keymap 前面，否则会被「直接全选」抢走
         const weftSelectAll = proseKeymap({
-          'Mod-a': (state, dispatch) => {
+          'Mod-a': (state, dispatch, editorView) => {
             const active = document.activeElement
             if (active?.closest('.milkdown-code-block .cm-editor')) return false
             const sel = state.selection
@@ -1809,6 +1337,7 @@ export function WysiwygEditor({
               step.from <= 0 && step.to >= doc.content.size
                 ? step
                 : {
+                    ...step,
                     from: snapTextPos(doc, step.from, 1) ?? step.from,
                     to: snapTextPos(doc, step.to, -1) ?? step.to,
                   }
@@ -1817,9 +1346,17 @@ export function WysiwygEditor({
               .find((step) => sel.from > step.from || sel.to < step.to)
             if (!next) return false
             if (!dispatch) return true
+            // 拖选留下的冻结整格 / 跨块选区还挂着时先收掉，否则染色和原生选区会盖住新选区
+            if (editorView && hasHeldDragSelection(editorView)) {
+              clearCrossBlockDragSelection(editorView)
+              unfreezeProseSelectionSync()
+            }
             const atEnd = next.from <= 0 && next.to >= doc.content.size
             if (atEnd) {
               dispatch(state.tr.setSelection(new AllSelection(doc)))
+            } else if (next.cells) {
+              // 整表层级用 CellSelection：模型上是真正的表格选区，视觉由整格染色统一绘制
+              dispatch(state.tr.setSelection(CellSelection.create(doc, next.cells.first, next.cells.last)))
             } else {
               dispatch(state.tr.setSelection(TextSelection.create(doc, next.from, next.to)))
             }
@@ -1838,16 +1375,8 @@ export function WysiwygEditor({
                 crepeRef.current
                   ? {
                       getMarkdown: () => crepeRef.current?.getMarkdown() ?? '',
-                      shouldEmit: () => !trackRef.current && !initializing,
-                      onMarkdown: (md) => {
-                        const out = splitPaneRef.current
-                          ? reconcileSerializedMarkdown(lastEmitted.current, md)
-                          : md
-                        if (out === lastEmitted.current) return
-                        localEditUntilRef.current = Date.now() + 4000
-                        lastEmitted.current = out
-                        onChangeRef.current(out)
-                      },
+                      shouldEmit: () => !trackRef.current && !initializing && !mathEditingRef.current,
+                      onMarkdown: (md) => emitMarkdownToStore(md),
                     }
                   : null
               ),
@@ -1984,15 +1513,17 @@ export function WysiwygEditor({
         host.contains(document.activeElement) &&
         splitAuthorityRef?.current !== 'cm'
       const liveMd = crepe.getMarkdown()
-      if (!force && proseFocused && shouldPauseEditorSync()) return
-      if (!force && pauseRemoteSyncRef.current) return
+      // 统一撤销 / 重做下发的 markdown：必须绕过下面「焦点在正文时以本地为准」的守卫
+      const fromHistory = isHistoryAppliedMarkdown(path, markdown)
+      if (!force && !fromHistory && proseFocused && shouldPauseEditorSync()) return
+      if (!force && !fromHistory && pauseRemoteSyncRef.current) return
       if (markdown === lastEmitted.current) return
       if (markdown === liveMd) {
         lastEmitted.current = markdown
         return
       }
       // 单栏 + 焦点在正文：store 与 PM 不一致时以编辑器为准（典型于粘贴后 React 慢一拍）
-      if (!force && !splitPaneRef.current && proseFocused) {
+      if (!force && !fromHistory && !splitPaneRef.current && proseFocused) {
         if (Date.now() < localEditUntilRef.current || liveMd === lastEmitted.current) return
       }
       const view = crepe.editor.ctx.get(editorViewCtx)
@@ -2117,6 +1648,14 @@ export function WysiwygEditor({
     if (!crepe || !ready) return
     crepe.setReadonly(!editable)
     if (!editable) {
+      // 切到阅读模式：把代码块收回静态块，别让之前聚焦的块留着 contenteditable=true
+      hostRef.current?.querySelectorAll<HTMLElement>('.milkdown-code-block').forEach((block) => {
+        const root = block.querySelector<HTMLElement>('.cm-editor')
+        const cm = root ? EditorView.findFromDOM(root) : null
+        if (cm) setCodeBlockEditable(cm, false)
+      })
+      const active = document.activeElement
+      if (active instanceof HTMLElement && hostRef.current?.contains(active)) active.blur()
       setEditorMenu(null)
       menuCmRef.current = null
       setInTable(false)
@@ -2184,17 +1723,24 @@ export function WysiwygEditor({
     if (!ready) return
     let dragRaf = 0
     const runDrag = () => {
+      /**
+       * 同步冻结，不等 rAF：rAF 要等下一帧，这一帧里 PM 的 selectionchange
+       * 已经把跨格选区折成 CellSelection 并重绘单元格，整格染色会被当场冲掉。
+       */
+      const host = hostRef.current
+      const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+      if (host && view?.state && isEditorPointerSelecting()) freezeProseSelectionSync(view)
       if (dragRaf) return
       dragRaf = window.requestAnimationFrame(() => {
         dragRaf = 0
-        const host = hostRef.current
-        const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
-        if (!host || !view?.state) return
-        // 真的拖起来了：立刻冻结 PM 的选区回读/回写，避免它每帧把原生选区折回或夹掉
-        if (isAnyCrossBlockDrag()) freezeProseSelectionSync(view)
+        const h = hostRef.current
+        const v = crepeRef.current?.editor.ctx.get(editorViewCtx)
+        if (!h || !v?.state) return
+        // 指针按下时排队的 DOMObserver.flushSoon 可能在这期间把观察器重新接上，绘制前再关一次
+        if (isEditorPointerSelecting()) freezeProseSelectionSync(v)
         // 代码块起手：拖到正文时把 PM head 跟上（正文起手交给原生绘制，松手时再定模型）
-        refreshCrossBlockSelectionHead(view, host)
-        syncCodeBlocksInSelection(view, host)
+        refreshCrossBlockSelectionHead(v, h)
+        syncCodeBlocksInSelection(v, h)
       })
     }
     const runEnd = () => {
@@ -2239,6 +1785,98 @@ export function WysiwygEditor({
   }, [ready, path])
 
   /**
+   * 代码块「静态块」模式：非聚焦时内层 CodeMirror 的 contenteditable=false，
+   * 浏览器原生选区不会再被这层嵌套的可编辑岛夹断；点进块内 / 获得焦点时才切回可编辑。
+   * 只看标准代码块与已切到源码态的图表块；图表预览本身不进入编辑。
+   */
+  useEffect(() => {
+    const host = hostRef.current
+    if (!host || !ready) return
+    const blockAt = (target: EventTarget | null): HTMLElement | null => {
+      if (!(target instanceof Element)) return null
+      const block = target.closest('.milkdown-code-block')
+      return block instanceof HTMLElement && host.contains(block) ? block : null
+    }
+    const shouldActivate = (block: HTMLElement) =>
+      block.dataset.weftVisualUserEdit === '1' || !isWeftVisualCodeBlock(block)
+    /** 按下后还没移动：松开成 click 才进编辑态；一拖选就保持静态，让原生选区跨过这块 */
+    let press: { block: HTMLElement; x: number; y: number } | null = null
+    const onPointerDown = (event: PointerEvent) => {
+      press = null
+      if (event.button !== 0 || !editableRef.current) return
+      const target = event.target
+      if (!(target instanceof Element)) return
+      const block = blockAt(target)
+      if (!block || !shouldActivate(block)) return
+      if (
+        target.closest(
+          'button, .tools, .weft-mermaid__bar, .weft-code-fold, .milkdown-block-handle'
+        )
+      )
+        return
+      const content = target.closest('.cm-content')
+      if (content && content.getAttribute('contenteditable') === 'true') return
+      press = { block, x: event.clientX, y: event.clientY }
+    }
+    const onPointerMove = (event: PointerEvent) => {
+      if (!press) return
+      if (Math.abs(event.clientX - press.x) > 4 || Math.abs(event.clientY - press.y) > 4) {
+        press = null
+      }
+    }
+    const onClick = (event: MouseEvent) => {
+      if (!press || event.button !== 0) return
+      const { block: pressedBlock, x, y } = press
+      press = null
+      const target = event.target
+      if (!(target instanceof Element)) return
+      if (blockAt(target) !== pressedBlock || !shouldActivate(pressedBlock)) return
+      const cm = codeMirrorOfBlock(pressedBlock)
+      if (!cm) return
+      setCodeBlockEditable(cm, true)
+      cm.focus()
+      const pos = cm.posAtCoords({ x, y })
+      if (pos != null) cm.dispatch({ selection: { anchor: pos } })
+      else placeCaretInCodeBlock(cm, x, y)
+    }
+    const onFocusIn = (event: FocusEvent) => {
+      const block = blockAt(event.target)
+      if (!block || !shouldActivate(block)) return
+      const cm = codeMirrorOfBlock(block)
+      if (cm) setCodeBlockEditable(cm, true)
+    }
+    const onFocusOut = (event: FocusEvent) => {
+      const block = blockAt(event.target)
+      if (!block) return
+      window.setTimeout(() => {
+        if (!block.isConnected || block.contains(document.activeElement)) return
+        const cm = codeMirrorOfBlock(block)
+        if (cm) setCodeBlockEditable(cm, false)
+      }, 0)
+    }
+    const onEnableEdit = (event: Event) => {
+      const block = blockAt(event.target)
+      if (!block) return
+      const cm = codeMirrorOfBlock(block)
+      if (cm) setCodeBlockEditable(cm, true)
+    }
+    host.addEventListener('weft-enable-code-edit', onEnableEdit)
+    host.addEventListener('pointerdown', onPointerDown, true)
+    host.addEventListener('pointermove', onPointerMove, true)
+    host.addEventListener('click', onClick, true)
+    host.addEventListener('focusin', onFocusIn, true)
+    host.addEventListener('focusout', onFocusOut, true)
+    return () => {
+      host.removeEventListener('weft-enable-code-edit', onEnableEdit)
+      host.removeEventListener('pointerdown', onPointerDown, true)
+      host.removeEventListener('pointermove', onPointerMove, true)
+      host.removeEventListener('click', onClick, true)
+      host.removeEventListener('focusin', onFocusIn, true)
+      host.removeEventListener('focusout', onFocusOut, true)
+    }
+  }, [ready, path])
+
+  /**
    * 点正文外的空白：现在点了完全没反应（事件落在 .ProseMirror 外面，PM 收不到）。
    * 按 Word / 飞书的直觉把光标放到最近的位置：最后一块下方 → 文档末尾，
    * 第一块上方 → 文档开头，左右留白 → 那一块的行首 / 行尾。
@@ -2251,7 +1889,7 @@ export function WysiwygEditor({
       if (event.button !== 0) return
       const target = event.target
       if (!(target instanceof Node) || !scroller.contains(target)) return
-      if (target instanceof Element && target.closest('button, .weft-table-bar, .milkdown-toolbar')) return
+      if (target instanceof Element && target.closest('button, .weft-table-bar, .milkdown-toolbar, .milkdown-latex-inline-edit, span[data-type="math_inline"]')) return
       const pm = host.querySelector<HTMLElement>('.ProseMirror')
       /**
        * 表格块的 padding：命中的是 wrapper 而不是单元格，PM 会把光标丢回表格外的上一块。
@@ -2311,23 +1949,239 @@ export function WysiwygEditor({
     return () => scroller.removeEventListener('mousedown', onDown, true)
   }, [ready, path])
 
+  // 行内公式编辑浮层出现后自动聚焦内层源码编辑框并把光标放到末尾（不轮询、不反复全选，避免焦点抖动）
+  useEffect(() => {
+    if (!ready) return
+    let focusedInner: HTMLElement | null = null
+    let observedTip: HTMLElement | null = null
+    let timer = 0
+    const placeCaretAtEnd = (inner: HTMLElement) => {
+      if (!(inner instanceof HTMLInputElement)) return
+      try {
+        inner.setSelectionRange(inner.value.length, inner.value.length)
+      } catch {
+        /* ignore */
+      }
+    }
+    const mathSelected = (): boolean => {
+      const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+      const sel = view?.state?.selection
+      return !!sel && sel instanceof NodeSelection && sel.node.type.name === 'math_inline'
+    }
+    const tryFocus = () => {
+      const host = hostRef.current
+      const tip = host?.querySelector<HTMLElement>('.milkdown-latex-inline-edit') ?? null
+      const inner = tip?.querySelector<HTMLElement>('.weft-math-input') ?? null
+      if (!host || !mathSelected()) {
+        focusedInner = null
+        return
+      }
+      if (!tip || !inner || tip.getAttribute('data-show') === 'false') {
+        focusedInner = null
+        return
+      }
+      if (tip.getBoundingClientRect().height === 0) return
+      if (focusedInner === inner) return
+      focusedInner = inner
+      window.clearTimeout(timer)
+      // 等鼠标 click 事件结束（浏览器可能把焦点还给外层）后再聚焦，避免焦点来回切换造成抖动
+      timer = window.setTimeout(() => {
+        if (!mathSelected()) {
+          focusedInner = null
+          return
+        }
+        const liveTip = hostRef.current?.querySelector<HTMLElement>('.milkdown-latex-inline-edit')
+        const liveInner = liveTip?.querySelector<HTMLElement>('.weft-math-input')
+        if (!liveTip || !liveInner || liveTip.getAttribute('data-show') === 'false' || liveTip.getBoundingClientRect().height === 0) {
+          focusedInner = null
+          return
+        }
+        focusedInner = liveInner
+        if (document.activeElement === liveInner) return
+        liveInner.focus({ preventScroll: true })
+        placeCaretAtEnd(liveInner)
+      }, 50)
+    }
+    let tipObserver: MutationObserver | null = null
+    const bindTip = () => {
+      const host = hostRef.current
+      const tip = host?.querySelector<HTMLElement>('.milkdown-latex-inline-edit')
+      if (!tip) return
+      if (tip === observedTip) return
+      observedTip = tip
+      tipObserver?.disconnect()
+      tipObserver = new MutationObserver(tryFocus)
+      tipObserver.observe(tip, {
+        attributes: true,
+        attributeFilter: ['data-show', 'style'],
+        childList: true,
+        subtree: true,
+      })
+      tryFocus()
+    }
+    bindTip()
+    // 浮层节点可能稍晚才挂载，短时间重试绑定
+    let tries = 0
+    const bindTimer = window.setInterval(() => {
+      bindTip()
+      tries += 1
+      if (observedTip || tries > 20) window.clearInterval(bindTimer)
+    }, 100)
+    return () => {
+      window.clearInterval(bindTimer)
+      window.clearTimeout(timer)
+      tipObserver?.disconnect()
+    }
+  }, [ready])
+
+  useEffect(() => {
+    if (!ready) return
+    const onMathPointerDown = (event: PointerEvent) => {
+      if (event.button !== 0) return
+      const target = event.target
+      if (!(target instanceof Node)) return
+      const tip = hostRef.current?.querySelector<HTMLElement>('.milkdown-latex-inline-edit')
+      if (!tip || tip.getAttribute('data-show') === 'false' || tip.getBoundingClientRect().height === 0) return
+      if (tip.contains(target)) {
+        if (target instanceof Element && target.closest('.container > button')) {
+          event.preventDefault()
+          event.stopPropagation()
+          commitMathEditor(true)
+        }
+        return
+      }
+      // 再次点到当前正在编辑的公式本身（例如双击第二下）：保持编辑，不要把浮层关掉
+      if (target instanceof Element) {
+        const mathSpan = target.closest('span[data-type="math_inline"]')
+        if (mathSpan && hostRef.current?.contains(mathSpan)) {
+          const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+          if (view) {
+            try {
+              const pos = view.posAtDOM(mathSpan, 0)
+              const sel = view.state.selection
+              if (sel instanceof NodeSelection && sel.from === pos) return
+            } catch {
+              /* 忽略坐标解析失败 */
+            }
+          }
+        }
+      }
+      // 点到弹层外：收起公式编辑（源码已实时写回正文）
+      commitMathEditor(true)
+    }
+    document.addEventListener('pointerdown', onMathPointerDown, true)
+    return () => document.removeEventListener('pointerdown', onMathPointerDown, true)
+  }, [ready])
+
+  const commitMathEditor = (commit: boolean) => {
+    const host = hostRef.current
+    const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+    if (!host || !view?.state) return
+    const sel = view.state.selection
+    if (!(sel instanceof NodeSelection) || sel.node.type.name !== 'math_inline') return
+    const tip = host.querySelector<HTMLElement>('.milkdown-latex-inline-edit')
+    const input = tip?.querySelector<HTMLInputElement>('.weft-math-input')
+    try {
+      const wasEditing = mathEditingRef.current
+      // 先落下会话标记：后面 dispatch 引起的 tooltip 隐藏 / markdownUpdated 不再当作「取消」处理
+      mathEditingRef.current = false
+      const tr = view.state.tr
+      if (commit) {
+        // 输入通常已实时写回；这里兜底输入法合成未结束时的最后一次值
+        if (input && input.value !== sel.node.attrs.value) {
+          tr.setNodeAttribute(sel.from, 'value', input.value)
+        }
+      } else {
+        const original = tip?.dataset.weftOriginal
+        if (original != null && original !== sel.node.attrs.value) {
+          tr.setNodeAttribute(sel.from, 'value', original)
+        }
+        // Esc 取消要把这次编辑会话写入的历史步骤整体抹掉：撤销栈回到进入编辑前的快照，
+        // 之后按撤销撤销的是上一步真实操作，而不是把「取消」再撤回来。
+        // 记不到快照时至少不把还原动作记进历史。
+        const snapshot = inlineMathRef.current?.getHistorySnapshot() ?? null
+        if (snapshot) restoreHistorySnapshot(tr, snapshot)
+        else tr.setMeta('addToHistory', false)
+      }
+      try {
+        tr.setSelection(TextSelection.create(tr.doc, sel.to))
+      } catch {
+        /* 位置兜底失败时保持原选区 */
+      }
+      view.dispatch(tr.scrollIntoView())
+      view.focus()
+      // 提交时把整段编辑作为「一次改动」交给 store / 统一撤销栈；取消时不发任何东西
+      if (commit && wasEditing) {
+        const crepeNow = crepeRef.current
+        if (crepeNow) mathFlushRef.current?.(crepeNow.getMarkdown())
+      }
+    } catch {
+      /* 公式节点已变化时忽略 */
+    }
+  }
+
   useEffect(() => {
     const host = hostRef.current
     if (!host || !ready) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (!host.contains(event.target as Node)) return
+      const targetEl = event.target instanceof Element ? event.target : null
+      if (targetEl?.closest('.milkdown-latex-inline-edit .weft-math-input')) {
+        if (event.isComposing) return
+        // 行内公式源码编辑框：回车 / Esc 结束编辑，撤销重做统一交给正文历史
+        if (event.key === 'Enter' || event.key === 'Escape') {
+          event.preventDefault()
+          event.stopPropagation()
+          commitMathEditor(event.key === 'Enter')
+          return
+        }
+        if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+          const key = event.key.toLowerCase()
+          let run: typeof undo | null = null
+          if (key === 'z' && !event.shiftKey) run = undo
+          else if (key === 'z' && event.shiftKey) run = redo
+          else if (key === 'y' && !event.shiftKey) run = redo
+          if (run) {
+            event.preventDefault()
+            event.stopPropagation()
+            const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+            if (view) {
+              run(view.state, (tr) => view.dispatch(tr))
+              const sel = view.state.selection
+              if (!(sel instanceof NodeSelection && sel.node.type.name === 'math_inline')) {
+                view.dom.focus({ preventScroll: true })
+              }
+            }
+            return
+          }
+        }
+        return
+      }
       // 任何按键都会让「松手时的跨块选区」过期（方向键扩选 / Ctrl+A / 输入）。
-      // 复制、剪切要留着它才能取到跨块内容，所以那两个键不清。
+      // 复制、剪切要留着它才能取到跨块内容，所以那两个键不清；Ctrl/Shift/Alt 等修饰键单独按下也不清。
       const isClipboardKey =
         (event.ctrlKey || event.metaKey) &&
         !event.altKey &&
         ['c', 'x'].includes(event.key.toLowerCase())
+      const isModifierOnly = ['Control', 'Shift', 'Alt', 'Meta', 'OS', 'AltGraph', 'CapsLock'].includes(
+        event.key
+      )
       /**
        * 跨块选区松手后处于「冻结」状态（PM 不回读选区）。键盘一来就得解冻，
        * 否则模型里还是旧的选区，删除 / 输入会作用在错的地方。
        */
-      if (!isClipboardKey) {
+      if (!isClipboardKey && !isModifierOnly) {
         const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+        if (view && (event.key === 'Delete' || event.key === 'Backspace') && hasCellDragSelection(view)) {
+          // 整格选区：只清空格子内容、保留表格结构；不能先解冻，否则会被折回首格
+          if (crossCellDeleteSelection(view)) {
+            event.preventDefault()
+            unfreezeProseSelectionSync()
+            syncCodeBlocksInSelection(view, host)
+            bridge.editor.copyState(false)
+            return
+          }
+        }
         const held = view ? hasCrossBlockDragSelection(view) : false
         unfreezeProseSelectionSync()
         if (view && held && (event.key === 'Delete' || event.key === 'Backspace')) {
@@ -2341,7 +2195,7 @@ export function WysiwygEditor({
         }
         if (view) syncProseSelectionFromDom(view)
       }
-      if (!isClipboardKey && clearCrossBlockDragSelection()) {
+      if (!isClipboardKey && !isModifierOnly && clearCrossBlockDragSelection()) {
         bridge.editor.copyState(false)
         // 快照一作废，块的整块染色也要跟着撤，否则会留在屏幕上没有对应选区
         const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
@@ -2349,45 +2203,25 @@ export function WysiwygEditor({
       }
       const t = event.target
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return
-      const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
-      if (!view) return
       const key = event.key.toLowerCase()
-      // 块内撤销 / 重做统一走正文历史：CM 的改动同样记在 ProseMirror 历史里，
-      // 块内外是一条时间线，不能再落回 CM 自己的历史
-      if (t instanceof HTMLElement && t.closest('.cm-editor') && !t.closest('input, textarea')) {
-        let run: typeof undo | null = null
-        if (key === 'z' && !event.shiftKey) run = undo
-        else if (key === 'z' && event.shiftKey) run = redo
-        else if (key === 'y' && !event.shiftKey) run = redo
-        if (!run) return
-        // 只走正文历史，且始终吞掉按键：块内 CM 不再有自己的撤销栈，
-        // 否则两套历史会互相顶，出现「上一步 / 最后一步」来回跳
-        run(view.state, view.dispatch)
-        event.preventDefault()
-        event.stopPropagation()
-        return
-      }
+      const isUndo = key === 'z' && !event.shiftKey
+      const isRedo = (key === 'z' && event.shiftKey) || (key === 'y' && !event.shiftKey)
+      if (!isUndo && !isRedo) return
+      // 其他输入框（语言选择等）不接管；行内公式输入框已在上面单独处理
       if (t instanceof HTMLElement && t.closest('input, textarea, .weft-lang-inline')) return
-      if (key === 'z' && !event.shiftKey) {
-        if (undo(view.state, (tr) => view.dispatch(tr))) {
-          event.preventDefault()
-          event.stopPropagation()
-        }
-        return
+      // 正文 / 块内 CM / 源码模式共用同一套 Markdown 撤销栈：这里始终吞掉按键，
+      // 不再落到 ProseMirror 或块内 CodeMirror 自己的旧历史，避免两条历史互相顶。
+      event.preventDefault()
+      event.stopPropagation()
+      if (!editableRef.current) return
+      // 最后一下改动可能还在 markdownUpdated 的 200ms 防抖里：先落进 store / 历史，再撤销
+      const crepeNow = crepeRef.current
+      if (crepeNow) {
+        const live = crepeNow.getMarkdown()
+        if (live !== lastEmitted.current) mathFlushRef.current?.(live)
       }
-      if (key === 'z' && event.shiftKey) {
-        if (redo(view.state, (tr) => view.dispatch(tr))) {
-          event.preventDefault()
-          event.stopPropagation()
-        }
-        return
-      }
-      if (key === 'y' && !event.shiftKey) {
-        if (redo(view.state, (tr) => view.dispatch(tr))) {
-          event.preventDefault()
-          event.stopPropagation()
-        }
-      }
+      if (isUndo) undoMarkdownDoc(pathRef.current)
+      else redoMarkdownDoc(pathRef.current)
     }
     host.addEventListener('keydown', onKeyDown, true)
     const onFocusIn = (event: FocusEvent) => {
@@ -2517,6 +2351,30 @@ export function WysiwygEditor({
 
     const onClick = (event: MouseEvent) => {
       const target = event.target as HTMLElement | null
+      // 快速单击行内公式时 ProseMirror 可能只给出 TextSelection，导致要双击才弹编辑框。
+      // 这里显式把公式节点切成 NodeSelection，任何点击时长都稳定进入编辑。
+      const mathSpan = target?.closest('span[data-type="math_inline"]') as HTMLElement | null
+      if (mathSpan && host.contains(mathSpan)) {
+        const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+        if (view) {
+          try {
+            const pos = view.posAtDOM(mathSpan, 0)
+            if (view.state.doc.nodeAt(pos)?.type.name === 'math_inline') {
+              const sel = view.state.selection
+              if (!(sel instanceof NodeSelection) || sel.from !== pos) {
+                view.dispatch(
+                  view.state.tr.setSelection(NodeSelection.create(view.state.doc, pos))
+                )
+              }
+              event.preventDefault()
+              event.stopPropagation()
+              return
+            }
+          } catch {
+            /* 忽略坐标解析失败 */
+          }
+        }
+      }
       const anchor = target?.closest('a[href]') as HTMLAnchorElement | null
       if (anchor) {
         const href = anchor.getAttribute('href') || ''
@@ -2880,6 +2738,7 @@ export function WysiwygEditor({
       const cmRoot = block.querySelector('.cm-editor') as HTMLElement | null
       const cm = cmRoot ? EditorView.findFromDOM(cmRoot) : null
       if (!cm) return
+      setCodeBlockEditable(cm, true)
       /** 留白不在 .cm-content 里，CM 的 posAtCoords 给 null；换算交给 placeCaretInCodeBlock */
       if (!placeCaretInCodeBlock(cm, event.clientX, event.clientY)) return
       event.preventDefault()
@@ -2894,6 +2753,11 @@ export function WysiwygEditor({
       if (target?.closest('.cm-editor .cm-content')) return
       if (isWeftVisualCodeBlock(block)) {
         toggleVisualBlockSourceEdit(block)
+        // 切到源码编辑时 CM 要能聚焦、能输入；源码态不再当静态块
+        if (block.dataset.weftVisualUserEdit === '1') {
+          const cm = codeMirrorOfBlock(block)
+          if (cm) setCodeBlockEditable(cm, true)
+        }
         event.preventDefault()
         return
       }
@@ -2962,24 +2826,37 @@ export function WysiwygEditor({
         }
       }
       menuCmRef.current = null
-      // 右键点在哪里，光标先落到哪里，后面的加粗 / 插入才有正确的作用点
+      // 右键点在哪里，光标先落到哪里，后面的加粗 / 插入才有正确的作用点。
+      // 但右键落在冻结的跨块 / 整格选区里时必须保留选区，不能拿过期的模型选区把高亮冲掉。
       const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
       if (view) {
         const hit = view.posAtCoords({ left: event.clientX, top: event.clientY })
-        const { from, to } = view.state.selection
-        if (hit && (hit.pos < from || hit.pos > to)) {
-          try {
-            view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, hit.pos)))
-          } catch {
-            /* 点在非文本节点上时保持原选区 */
+        const domSel = document.getSelection()
+        const insideSelection = !!(
+          (hit && isPosInHeldSelection(view, hit.pos)) ||
+          (domSel && !domSel.isCollapsed && target && domSel.containsNode(target, true))
+        )
+        if (!insideSelection) {
+          unfreezeProseSelectionSync()
+          if (clearCrossBlockDragSelection(view)) bridge.editor.copyState(false)
+          const { from, to } = view.state.selection
+          if (hit && (hit.pos < from || hit.pos > to)) {
+            try {
+              view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, hit.pos)))
+            } catch {
+              /* 点在非文本节点上时保持原选区 */
+            }
           }
+          syncCodeBlocksInSelection(view, host)
         }
       }
       bridge.editor.claimContextMenu?.()
       setEditorMenu({
         x: event.clientX,
         y: event.clientY,
-        active: view ? activeEditorActions(view.state) : [],
+        active: view
+          ? ([...new Set([...activeEditorActions(view.state), ...activeHeldSelectionMarks(view)])] as EditorAction[])
+          : [],
       })
     }
 
@@ -3041,6 +2918,31 @@ export function WysiwygEditor({
       view.dispatch(state.tr.setSelection(TextSelection.near(state.doc.resolve(coords.pos))))
     }
     host.addEventListener('pointerdown', onTableCellDown, true)
+
+    /**
+     * 右键落在冻结的跨块 / 整格选区里：PM 与表格 NodeView 的 mousedown 处理仍会把选区
+     * 改成单个单元格 NodeSelection，浏览器默认动作也会缩掉原生选区。捕获阶段拦掉，
+     * 只放行后面的 contextmenu，让选区和高亮原样保留。
+     */
+    const onHeldContextDown = (event: MouseEvent | PointerEvent) => {
+      if (event.button !== 2) return
+      const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+      if (!view || !hasHeldDragSelection(view)) return
+      const target = event.target
+      if (!(target instanceof Node) || !host.contains(target)) return
+      const hit = view.posAtCoords({ left: event.clientX, top: event.clientY })
+      const domSel = document.getSelection()
+      const insideSelection = !!(
+        (hit && isPosInHeldSelection(view, hit.pos)) ||
+        (domSel && !domSel.isCollapsed && domSel.containsNode(target, true))
+      )
+      if (!insideSelection) return
+      event.preventDefault()
+      event.stopPropagation()
+      event.stopImmediatePropagation()
+    }
+    host.addEventListener('pointerdown', onHeldContextDown, true)
+    host.addEventListener('mousedown', onHeldContextDown, true)
 
     /** 三击：表格里选中整格内容，正文里选中整段（浏览器默认在 contenteditable 里不可靠） */
     const onTripleClick = (event: MouseEvent) => {
@@ -3820,6 +3722,72 @@ export function WysiwygEditor({
       cancelPointerDrag()
       gripPress = null
     }
+    let suppressMathClick = false
+    let suppressMathTimer = 0
+    const onMathMouseDown = (event: MouseEvent) => {
+      if (
+        event.button !== 0 ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.altKey ||
+        event.shiftKey
+      ) {
+        return
+      }
+      const target = event.target as HTMLElement | null
+      if (!target || target.closest('.milkdown-latex-inline-edit')) return
+      const span = target.closest('span[data-type="math_inline"]') as HTMLElement | null
+      if (!span || !host.contains(span)) return
+      const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+      if (!view) return
+      try {
+        const pos = view.posAtDOM(span, 0)
+        if (view.state.doc.nodeAt(pos)?.type.name !== 'math_inline') return
+        event.preventDefault()
+        event.stopPropagation()
+        event.stopImmediatePropagation()
+        const alreadySelected =
+          view.state.selection instanceof NodeSelection && view.state.selection.from === pos
+        // 切选区时暂停 DOMObserver 回读：选区监听器会改块 class，PM 会把刚选中的公式节点又读成文本选区
+        freezeProseSelectionSync(view)
+        try {
+          if (!alreadySelected) {
+            view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, pos)))
+          }
+          // 已经在浮层里编辑时不要抢回外层焦点（双击第二下会走到这里）
+          const tipEl = host.querySelector<HTMLElement>('.milkdown-latex-inline-edit')
+          if (!tipEl || !tipEl.contains(document.activeElement)) {
+            view.dom.focus({ preventScroll: true })
+          }
+        } finally {
+          unfreezeProseSelectionSync()
+        }
+        suppressMathClick = true
+        window.clearTimeout(suppressMathTimer)
+        suppressMathTimer = window.setTimeout(() => {
+          suppressMathClick = false
+        }, 300)
+      } catch {
+        /* 忽略坐标解析失败 */
+      }
+    }
+    const onMathMouseUp = (event: MouseEvent) => {
+      if (!suppressMathClick) return
+      event.preventDefault()
+      event.stopPropagation()
+      event.stopImmediatePropagation()
+    }
+    const onMathClickSuppress = (event: MouseEvent) => {
+      if (!suppressMathClick) return
+      event.preventDefault()
+      event.stopPropagation()
+      event.stopImmediatePropagation()
+      suppressMathClick = false
+      window.clearTimeout(suppressMathTimer)
+    }
+    host.addEventListener('mousedown', onMathMouseDown, true)
+    host.addEventListener('mouseup', onMathMouseUp, true)
+    host.addEventListener('click', onMathClickSuppress, true)
     host.addEventListener('pointerdown', onGripDown, true)
     host.addEventListener('pointerup', onGripUp, true)
     host.addEventListener('pointercancel', onGripCancel)
@@ -3849,11 +3817,17 @@ export function WysiwygEditor({
       document.removeEventListener('mousedown', onDocDown)
       host.removeEventListener('contextmenu', onContextMenu, true)
       host.removeEventListener('pointerdown', onTableCellDown, true)
+      host.removeEventListener('pointerdown', onHeldContextDown, true)
+      host.removeEventListener('mousedown', onHeldContextDown, true)
       host.removeEventListener('click', onTripleClick, true)
       host.removeEventListener('pointerdown', onRightDown)
       host.removeEventListener('pointerover', labelHandle)
       host.removeEventListener('mousemove', onMouseMove)
       window.clearTimeout(staleTimer)
+      window.clearTimeout(suppressMathTimer)
+      host.removeEventListener('mousedown', onMathMouseDown, true)
+      host.removeEventListener('mouseup', onMathMouseUp, true)
+      host.removeEventListener('click', onMathClickSuppress, true)
       host.removeEventListener('pointerdown', onGripDown, true)
       host.removeEventListener('pointerup', onGripUp, true)
       host.removeEventListener('pointercancel', onGripCancel)
@@ -3901,8 +3875,13 @@ export function WysiwygEditor({
         editor.focus()
         return
       }
-      const markName = action === 'bold' ? 'strong' : action === 'italic' ? 'em' : 'code_inline'
-      const type = state.schema.marks[markName] ?? (action === 'code' ? state.schema.marks.inlineCode : undefined)
+      const markNames =
+        action === 'bold'
+          ? ['strong']
+          : action === 'italic'
+            ? ['emphasis', 'em', 'italic']
+            : ['inlineCode', 'code_inline', 'code']
+      const type = markNames.map((name) => state.schema.marks[name]).find(Boolean)
       if (!type || from === to) return
       const active = type.isInSet(state.storedMarks ?? state.selection.$from.marks())
       const tr = state.tr
@@ -4059,12 +4038,14 @@ export function WysiwygEditor({
         if (el) {
           const spec = (el as unknown as { pmViewDesc?: { spec?: Spec } }).pmViewDesc?.spec
           if (spec?.cm) {
+            setCodeBlockEditable(spec.cm, true)
             spec.cm.focus()
             spec.cm.dispatch({ selection: { anchor: 0 } })
             // PM 的选区同步可能事后把焦点抢回正文，落定后再确认一次
             const cm = spec.cm
             window.setTimeout(() => {
               if (el.isConnected && !el.contains(document.activeElement)) {
+                setCodeBlockEditable(cm, true)
                 cm.focus()
                 cm.dispatch({ selection: { anchor: 0 } })
               }
@@ -4072,6 +4053,13 @@ export function WysiwygEditor({
             return
           }
           if (!el.querySelector('.cm-editor')) spec?.initializeCodeMirror?.()
+          const readyCm = codeMirrorOfBlock(el)
+          if (readyCm) {
+            setCodeBlockEditable(readyCm, true)
+            readyCm.focus()
+            readyCm.dispatch({ selection: { anchor: 0 } })
+            return
+          }
         }
         // rAF 在后台标签页会被节流，这里用定时器保底重试 3 秒
         if (tries < 60) {
@@ -4217,7 +4205,9 @@ export function WysiwygEditor({
     menuCmRef.current = null
     if (cmView) {
       if (action === 'undo' || action === 'redo') {
-        ;(action === 'undo' ? undo : redo)(view.state, view.dispatch)
+        // 与快捷键一致：走统一 Markdown 撤销栈
+        if (action === 'undo') undoMarkdownDoc(pathRef.current)
+        else redoMarkdownDoc(pathRef.current)
         cmView.focus()
         return
       }
@@ -4231,11 +4221,56 @@ export function WysiwygEditor({
         cmView.focus()
         return
       }
-      runCmMenuAction(cmView, action, pathRef.current)
+      runCmMenuAction(cmView, action, pathRef.current, {
+        requestLink: (request) => setLinkDialog({ kind: 'cm', ...request }),
+      })
       return
     }
-    const { state, schema } = { state: view.state, schema: view.state.schema }
+    let state = view.state
+    const schema = state.schema
     const focus = () => view.focus()
+    /**
+     * 冻结的跨块 / 整格选区：块级命令作用在可用的正文块上（取消冻结选区 → 设为普通选区）；
+     * 没有快照、但模型选区为空而浏览器仍有原生选区时，也从原生选区取正文块。
+     * 纯表格选区没有正文块可套用，提示一下，避免命令落到过期的模型选区上乱改。
+     */
+    const prepareBlockAction = (): boolean => {
+      if (hasHeldDragSelection(view)) {
+        const range = heldProseBlockRange(view)
+        if (!range) {
+          useWeft.getState().showToast('表格选区只支持文字格式', 'info')
+          return false
+        }
+        clearCrossBlockDragSelection(view)
+        unfreezeProseSelectionSync()
+        try {
+          view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, range.from, range.to)))
+        } catch {
+          return false
+        }
+        if (hostRef.current) syncCodeBlocksInSelection(view, hostRef.current)
+        state = view.state
+        return true
+      }
+      if (view.state.selection.empty) {
+        const range = domProseBlockRange(view)
+        if (range) {
+          unfreezeProseSelectionSync()
+          try {
+            view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, range.from, range.to)))
+          } catch {
+            return false
+          }
+          state = view.state
+          return true
+        }
+        if (domSelectionRanges(view).length) {
+          useWeft.getState().showToast('表格选区只支持文字格式', 'info')
+          return false
+        }
+      }
+      return true
+    }
     const insertAfterBlock = (node: ProseNode) => {
       const $from = view.state.selection.$from
       const pos = $from.depth >= 1 ? $from.after(1) : view.state.selection.to
@@ -4244,6 +4279,19 @@ export function WysiwygEditor({
     }
 
     if (action === 'cut') {
+      if (hasCellDragSelection(view)) {
+        const text = heldSelectionText(view) ?? document.getSelection()?.toString() ?? ''
+        void (async () => {
+          if (text) await writeClipboardText(text)
+          if (crossCellDeleteSelection(view)) {
+            unfreezeProseSelectionSync()
+            if (hostRef.current) syncCodeBlocksInSelection(view, hostRef.current)
+            bridge.editor.copyState(false)
+            useWeft.getState().showToast('已剪切')
+          }
+        })()
+        return
+      }
       void performEditorCut({ proseView: view, proseHost: hostRef.current }).then((ok) => {
         if (ok) useWeft.getState().showToast('已剪切')
         else focus()
@@ -4274,6 +4322,15 @@ export function WysiwygEditor({
       return
     }
     if (action === 'delete') {
+      if (hasCellDragSelection(view)) {
+        if (crossCellDeleteSelection(view)) {
+          unfreezeProseSelectionSync()
+          if (hostRef.current) syncCodeBlocksInSelection(view, hostRef.current)
+          bridge.editor.copyState(false)
+        }
+        focus()
+        return
+      }
       deleteSelection(state, view.dispatch)
       focus()
       return
@@ -4330,31 +4387,44 @@ export function WysiwygEditor({
       return
     }
     if (action === 'bold' || action === 'italic' || action === 'code' || action === 'strike') {
-      const name =
-        action === 'bold' ? 'strong' : action === 'italic' ? 'em' : action === 'strike' ? 'strike_through' : 'code_inline'
-      const type = schema.marks[name] ?? (action === 'code' ? schema.marks.inlineCode : undefined)
-      if (type) toggleMark(type)(state, view.dispatch)
+      const markNames =
+        action === 'bold'
+          ? ['strong']
+          : action === 'italic'
+            ? ['emphasis', 'em', 'italic']
+            : action === 'strike'
+              ? ['strike_through', 'strike']
+              : ['inlineCode', 'code_inline', 'code']
+      const type = markNames.map((name) => schema.marks[name]).find(Boolean)
+      if (!type) return
+      if (hasHeldDragSelection(view)) {
+        toggleHeldInlineMark(view, type)
+        if (hostRef.current) syncCodeBlocksInSelection(view, hostRef.current)
+        return
+      }
+      if (toggleDomSelectionMark(view, type)) {
+        if (hostRef.current) syncCodeBlocksInSelection(view, hostRef.current)
+        return
+      }
+      toggleMark(type)(state, view.dispatch)
       focus()
       return
     }
     if (action === 'link') {
-      const href = window.prompt('链接地址', 'https://')
-      if (!href) return
       const type = schema.marks.link
       if (!type) return
-      const { from, to } = state.selection
-      if (from === to) {
-        const text = window.prompt('链接文字', href) || href
-        view.dispatch(
-          state.tr.insertText(text, from, to).addMark(from, from + text.length, type.create({ href }))
-        )
-      } else {
-        toggleMark(type, { href })(state, view.dispatch)
+      // window.prompt 在 Electron / 内置浏览器里不可用，改用站内输入框；先记下要加链接的选区区间
+      const ranges = activeInlineRanges(view)
+      if (!ranges.length) {
+        useWeft.getState().showToast('请先选中要添加链接的文字', 'info')
+        return
       }
-      focus()
+      setEditorMenu(null)
+      setLinkDialog({ kind: 'prose', ranges })
       return
     }
     if (action === 'quote') {
+      if (!prepareBlockAction()) return
       const type = schema.nodes.blockquote
       if (!type) return
       let inside = false
@@ -4368,6 +4438,7 @@ export function WysiwygEditor({
       return
     }
     if (action === 'bullet' || action === 'ordered' || action === 'task') {
+      if (!prepareBlockAction()) return
       const listName = action === 'ordered' ? 'ordered_list' : 'bullet_list'
       const list = schema.nodes[listName]
       const item = schema.nodes.list_item
@@ -4391,11 +4462,13 @@ export function WysiwygEditor({
       return
     }
     if (action === 'paragraph' && schema.nodes.paragraph) {
+      if (!prepareBlockAction()) return
       setBlockType(schema.nodes.paragraph)(state, view.dispatch)
       focus()
       return
     }
     if (/^h[1-6]$/.test(action)) {
+      if (!prepareBlockAction()) return
       if (schema.nodes.heading) {
         setBlockType(schema.nodes.heading, { level: Number(action.slice(1)) })(state, view.dispatch)
       }
@@ -4403,6 +4476,7 @@ export function WysiwygEditor({
       return
     }
     if (action === 'math-inline') {
+      if (!prepareBlockAction()) return
       const type = schema.nodes.math_inline
       if (!type) return
       const selected = state.selection.empty ? '' : state.doc.textBetween(state.selection.from, state.selection.to, '')
@@ -4411,21 +4485,25 @@ export function WysiwygEditor({
       return
     }
     if (action === 'math-block' && schema.nodes.code_block) {
+      if (!prepareBlockAction()) return
       insertAfterBlock(
         schema.nodes.code_block.create({ language: 'latex' }, schema.text('E = mc^2'))
       )
       return
     }
     if (action === 'codeblock' && schema.nodes.code_block) {
+      if (!prepareBlockAction()) return
       setBlockType(schema.nodes.code_block)(view.state, view.dispatch)
       focus()
       return
     }
     if (action === 'hr' && schema.nodes.hr) {
+      if (!prepareBlockAction()) return
       insertAfterBlock(schema.nodes.hr.create())
       return
     }
     if (action === 'table') {
+      if (!prepareBlockAction()) return
       const cell = schema.nodes.table_cell
       const header = schema.nodes.table_header
       const row = schema.nodes.table_row
@@ -4444,6 +4522,7 @@ export function WysiwygEditor({
       return
     }
     if (action === 'mermaid' && schema.nodes.code_block) {
+      if (!prepareBlockAction()) return
       insertAfterBlock(
         schema.nodes.code_block.create(
           { language: 'mermaid' },
@@ -4453,6 +4532,7 @@ export function WysiwygEditor({
       return
     }
     if (action === 'image') {
+      if (!prepareBlockAction()) return
       const input = document.createElement('input')
       input.type = 'file'
       input.accept = 'image/*'
@@ -4906,6 +4986,27 @@ export function WysiwygEditor({
             )
           })
         : null}
+      {linkDialog ? (
+        <NameDialog
+          title={linkDialog.kind === 'cm' ? `链接地址（${linkDialog.label}）` : '链接地址'}
+          placeholder="https://"
+          defaultValue="https://"
+          confirmText="添加链接"
+          onCancel={() => setLinkDialog(null)}
+          onConfirm={(href) => {
+            if (linkDialog.kind === 'cm') {
+              linkDialog.apply(href)
+            } else {
+              const v = crepeRef.current?.editor.ctx.get(editorViewCtx)
+              if (v) {
+                applyLinkMarkToRanges(v, href, linkDialog.ranges)
+                if (hostRef.current) syncCodeBlocksInSelection(v, hostRef.current)
+              }
+            }
+            setLinkDialog(null)
+          }}
+        />
+      ) : null}
       {editorMenu ? (
         <EditorMenu
           x={editorMenu.x}
@@ -4916,7 +5017,21 @@ export function WysiwygEditor({
             setEditorMenu(null)
             menuCmRef.current = null
           }}
-          onAction={runEditorAction}
+          onAction={(action) => {
+            runEditorAction(action)
+            const v = crepeRef.current?.editor.ctx.get(editorViewCtx)
+            if (!v) return
+            setEditorMenu((menu) =>
+              menu
+                ? {
+                    ...menu,
+                    active: [
+                      ...new Set([...activeEditorActions(v.state), ...activeHeldSelectionMarks(v)]),
+                    ] as EditorAction[],
+                  }
+                : menu
+            )
+          }}
         />
       ) : null}
       {blockMenu ? (

@@ -176,7 +176,7 @@ const stateExpr = `(() => {
     await sleep(300)
     console.log('启动后:', JSON.stringify(await ev(cdp, stateExpr)))
 
-    // ---- B：侧栏收起时点标签，不自动打开侧栏 ----
+    // ---- B：侧栏收起时点标签：不弹开侧栏，但文件树在后台展开到该文件 ----
     // 先在树里点根目录文件把它打开
     await clickData(cdp, 'data-tree-path', ROOT_FILE)
     const opened = await waitFor(
@@ -196,13 +196,18 @@ const stateExpr = `(() => {
     console.log('B 侧栏收起时点标签:', JSON.stringify(afterB))
     console.log('  B 判定:', !afterB.sidebarOpen && afterB.activeTab === DEEP ? 'PASS（侧栏未被强行打开）' : 'FAIL')
 
-    // 重新打开侧栏：此刻树仍应保持原展开状态（深层文件行还没出现）
+    // 重新打开侧栏：树应当已经展开到深层文件（不需要再点一次标签，也不是一层层补展开）
     await clickSel(cdp, '.rail__btn[title*="侧栏"]')
     await waitFor(cdp, `!!document.querySelector('.sidebar')`, 2000)
-    await sleep(250)
+    await sleep(120)
     const reopened = await ev(cdp, stateExpr)
     console.log('  重开侧栏后:', JSON.stringify(reopened))
-    console.log('  未定位判定:', !reopened.deepRow ? 'PASS（没被联动展开）' : 'FAIL/已有展开')
+    const syncPass =
+      reopened.deepRow &&
+      reopened.deepActive &&
+      reopened.openDirs.includes('doc') &&
+      reopened.openDirs.includes('000项目关键')
+    console.log('  展开同步判定:', syncPass ? 'PASS（树已展开到目标文件）' : 'FAIL')
 
     // ---- C：侧栏开着、停在「大纲」时点标签 → 切回「文件」并展开到深层文件 ----
     await ev(

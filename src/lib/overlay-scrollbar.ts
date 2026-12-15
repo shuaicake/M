@@ -25,6 +25,8 @@ function attachScroller(el: HTMLElement) {
       cleanup()
       return
     }
+    // React 切模式时会整串改写 className，把手动加上的悬浮滚动条类冲掉，这里补回
+    if (!el.classList.contains('weft-overlay-scroll')) el.classList.add('weft-overlay-scroll')
     const rect = el.getBoundingClientRect()
     const max = el.scrollHeight - el.clientHeight
     const trackHeight = el.clientHeight - 8
