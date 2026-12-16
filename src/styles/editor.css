@@ -641,6 +641,17 @@
   color: inherit !important;
 }
 
+/*
+ * 跨块拖选覆盖到这个代码块时，块本身已经由 `.weft-range-sel` 整块染色，
+ * 冷块里的原生文字选区必须藏掉：否则会和整块染色同时画出来，出现两层选中。
+ * 选择器要与上面那条冷块规则同样具体（外加 .weft-range-sel 才能赢）。
+ */
+.milkdown .milkdown-code-block.weft-range-sel .cm-editor:not(.cm-focused) .cm-content[contenteditable='false']::selection,
+.milkdown .milkdown-code-block.weft-range-sel .cm-editor:not(.cm-focused) .cm-content[contenteditable='false'] ::selection {
+  background: transparent !important;
+  color: inherit !important;
+}
+
 .milkdown .milkdown-code-block .cm-editor:not(.cm-focused) .cm-selectionBackground {
   background: transparent !important;
 }
@@ -2288,6 +2299,39 @@
 /* 跨代码块选区时，正文与代码块内的选中色一致 */
 .editor-page .milkdown .ProseMirror ::selection {
   background: var(--selection);
+}
+
+/*
+ * 表格拖选跨到表外文字时：表外那段由 `::highlight(weft-drag-outside)` 单独上色，
+ * 这里把原生选区对正文的底色关掉，避免同一段文字被 24% 青叠两次变成双重阴影。
+ * 松手后仍保留这个类和 Highlight（同一层上色，拖动中 / 松手后行框粗细一致）。
+ * 表格单元格内仍由整格染色负责（格子里的 ::selection 本来就被压成透明）。
+ */
+html.weft-table-drag .editor-page .milkdown .ProseMirror ::selection,
+html.weft-table-drag .milkdown .ProseMirror ::selection {
+  background: transparent;
+}
+
+/* 表格拖选期间，原生选区只负责“看得到选中了哪些字”，不再自己上色（统一由 Highlight 画） */
+html.weft-table-drag .editor-page .milkdown .ProseMirror code::selection,
+html.weft-table-drag .milkdown .ProseMirror code::selection {
+  background: transparent;
+}
+
+/*
+ * 行内代码被选中时，自身灰底与边框会和选区色叠出「左右多一截空白块」的观感：
+ * 选中期间由 JS 在选区变化时给 <code> 加 `.weft-inline-selected`（`:has(::selection)`
+ * 在 Chrome 里不可靠），让它的底色与边框让位，只留选区一层颜色。
+ */
+.editor-page .milkdown .ProseMirror code.weft-inline-selected,
+.milkdown .ProseMirror code.weft-inline-selected {
+  background: transparent;
+  border-color: transparent;
+}
+
+.editor-page .milkdown .ProseMirror code.weft-inline-selected ::selection,
+.milkdown .ProseMirror code.weft-inline-selected ::selection {
+  background: transparent;
 }
 
 .editor-page .milkdown .ProseMirror .milkdown-code-block .cm-content ::selection {

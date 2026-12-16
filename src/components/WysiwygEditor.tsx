@@ -95,6 +95,7 @@ import {
   unfreezeProseSelectionSync,
 } from '../lib/editor-copy'
 import {
+  getEditorSelectPointer,
   isAnyCrossBlockDrag,
   isEditorPointerSelecting,
   isProseCrossBlockDrag,
@@ -1722,6 +1723,9 @@ export function WysiwygEditor({
   useEffect(() => {
     if (!ready) return
     let dragRaf = 0
+    // 同一位置 / 同一滚动位置不重复做整套计算：滚动时事件密集，重复帧是卡顿来源之一
+    let lastDragKey = ''
+    let lastDragDoc: unknown = null
     const runDrag = () => {
       /**
        * 同步冻结，不等 rAF：rAF 要等下一帧，这一帧里 PM 的 selectionchange
@@ -1736,6 +1740,11 @@ export function WysiwygEditor({
         const h = hostRef.current
         const v = crepeRef.current?.editor.ctx.get(editorViewCtx)
         if (!h || !v?.state) return
+        const ptr = getEditorSelectPointer()
+        const key = ptr ? `${ptr.x}|${ptr.y}|${scrollRef.current?.scrollTop ?? 0}` : ''
+        if (key && key === lastDragKey && lastDragDoc === v.state.doc) return
+        lastDragKey = key
+        lastDragDoc = v.state.doc
         // 指针按下时排队的 DOMObserver.flushSoon 可能在这期间把观察器重新接上，绘制前再关一次
         if (isEditorPointerSelecting()) freezeProseSelectionSync(v)
         // 代码块起手：拖到正文时把 PM head 跟上（正文起手交给原生绘制，松手时再定模型）
@@ -1748,6 +1757,8 @@ export function WysiwygEditor({
         window.cancelAnimationFrame(dragRaf)
         dragRaf = 0
       }
+      lastDragKey = ''
+      lastDragDoc = null
       const host = hostRef.current
       const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
       if (!host || !view?.state) return
@@ -1766,6 +1777,8 @@ export function WysiwygEditor({
       bridge.editor.copyState(hasCrossBlockDragSelection(view))
     }
     const runStart = () => {
+      lastDragKey = ''
+      lastDragDoc = null
       const host = hostRef.current
       const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
       if (!host || !view?.state) return
@@ -1777,7 +1790,14 @@ export function WysiwygEditor({
     const offDrag = onEditorSelectionDrag(runDrag)
     const offEnd = onEditorSelectionEnd(runEnd)
     const offStart = onEditorSelectionStart(runStart)
+    // 拖选时滚轮 / 触控板滚动：指针不动、内容在动，选区头也要跟着重新定位
+    const scroller = scrollRef.current
+    const onDragScroll = () => {
+      if (isEditorPointerSelecting()) runDrag()
+    }
+    scroller?.addEventListener('scroll', onDragScroll, { passive: true })
     return () => {
+      scroller?.removeEventListener('scroll', onDragScroll)
       offDrag()
       offEnd()
       offStart()

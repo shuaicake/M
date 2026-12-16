@@ -151,15 +151,47 @@ function atomicBlockEls(host: HTMLElement): HTMLElement[] {
   )
 }
 
+/**
+ * 块 / 单元格的文档范围缓存：同一份 doc 期间 DOM 与模型位置一一对应，不必每帧
+ * 对每个块和单元格重新 `posAtDOM`（拖选时每帧全量扫描是滚动卡顿的主要来源之一）。
+ * doc 是不可变对象，换文档即换缓存。
+ */
+let rangeCacheDoc: ProseNode | null = null
+let blockRangeCache = new WeakMap<Element, { from: number; to: number } | null>()
+let cellRangeCache = new WeakMap<Element, { from: number; to: number } | null>()
+let codePosCache = new WeakMap<Element, number | null>()
+
+function ensureRangeCache(doc: ProseNode) {
+  if (rangeCacheDoc === doc) return
+  rangeCacheDoc = doc
+  blockRangeCache = new WeakMap()
+  cellRangeCache = new WeakMap()
+  codePosCache = new WeakMap()
+}
+
 function blockDocRange(view: ProseView, el: HTMLElement): { from: number; to: number } | null {
+  ensureRangeCache(view.state.doc)
+  const cached = blockRangeCache.get(el)
+  if (cached !== undefined) return cached
+  let out: { from: number; to: number } | null = null
   try {
-    const pos = view.posAtDOM(el, 0)
-    const node = view.state.doc.nodeAt(pos)
-    if (!node) return null
-    return { from: pos, to: pos + node.nodeSize }
+    const raw = view.posAtDOM(el, 0)
+    const doc = view.state.doc
+    const $pos = doc.resolve(raw)
+    if ($pos.depth >= 1) {
+      // posAtDOM 对非叶节点返回的是内容起点（from + 1），必须上溯到文档的一级子节点
+      // 才能拿到真正的块范围；直接 nodeAt(raw) 拿到的是文本片段，范围会整体偏移一格，
+      // 导致「选区还在块内」被误判成跨块，拖选刚到块顶部就提前整块染色。
+      out = { from: $pos.before(1), to: $pos.after(1) }
+    } else {
+      const node = doc.nodeAt(raw)
+      if (node) out = { from: raw, to: raw + node.nodeSize }
+    }
   } catch {
-    return null
+    out = null
   }
+  blockRangeCache.set(el, out)
+  return out
 }
 
 function rangesIntersect(aFrom: number, aTo: number, bFrom: number, bTo: number) {
@@ -223,19 +255,27 @@ function cmView(block: Element) {
 
 /** 代码块在文档里的位置（内容起点 = pos + 1） */
 export function codeBlockPos(view: ProseView, block: HTMLElement): number | null {
+  ensureRangeCache(view.state.doc)
+  const cached = codePosCache.get(block)
+  if (cached !== undefined) return cached
+  let out: number | null = null
   try {
     const raw = view.posAtDOM(block, 0)
     const $pos = view.state.doc.resolve(raw)
     for (let depth = $pos.depth; depth > 0; depth -= 1) {
       if ($pos.node(depth).type.name !== 'code_block') continue
-      return $pos.before(depth) + 1
+      out = $pos.before(depth) + 1
+      break
     }
-    const node = view.state.doc.nodeAt(raw)
-    if (node?.type.name === 'code_block') return raw + 1
+    if (out == null) {
+      const node = view.state.doc.nodeAt(raw)
+      if (node?.type.name === 'code_block') out = raw + 1
+    }
   } catch {
-    return null
+    out = null
   }
-  return null
+  codePosCache.set(block, out)
+  return out
 }
 
 function leafText(node: ProseNode): string {
@@ -863,23 +903,30 @@ function tableCellEls(host: HTMLElement): HTMLElement[] {
 }
 
 function cellDocRange(view: ProseView, el: HTMLElement): { from: number; to: number } | null {
+  ensureRangeCache(view.state.doc)
+  const cached = cellRangeCache.get(el)
+  if (cached !== undefined) return cached
+  let out: { from: number; to: number } | null = null
   try {
     const raw = view.posAtDOM(el, 0)
     const node = view.state.doc.nodeAt(raw)
     if (node && (node.type.name === 'table_cell' || node.type.name === 'table_header')) {
-      return { from: raw, to: raw + node.nodeSize }
-    }
-    const $pos = view.state.doc.resolve(raw)
-    for (let depth = $pos.depth; depth > 0; depth -= 1) {
-      const name = $pos.node(depth).type.name
-      if (name === 'table_cell' || name === 'table_header') {
-        return { from: $pos.before(depth), to: $pos.after(depth) }
+      out = { from: raw, to: raw + node.nodeSize }
+    } else {
+      const $pos = view.state.doc.resolve(raw)
+      for (let depth = $pos.depth; depth > 0; depth -= 1) {
+        const name = $pos.node(depth).type.name
+        if (name === 'table_cell' || name === 'table_header') {
+          out = { from: $pos.before(depth), to: $pos.after(depth) }
+          break
+        }
       }
     }
   } catch {
-    /* 位置不在单元格上 */
+    out = null
   }
-  return null
+  cellRangeCache.set(el, out)
+  return out
 }
 
 /**
@@ -1226,8 +1273,12 @@ export function attachUnifiedCopy(
   }
   host.addEventListener('drop', onDrop, true)
   host.addEventListener('beforeinput', onBeforeInput, true)
+  // 行内代码的选中态类：选区每次变化（含拖选）都同步一次，决定它的底色/边框是否让位
+  const onSelectionChange = () => syncInlineCodeSelectedClass()
+  document.addEventListener('selectionchange', onSelectionChange)
 
   return () => {
+    document.removeEventListener('selectionchange', onSelectionChange)
     host.removeEventListener('copy', onCopy)
     host.removeEventListener('cut', onCut)
     host.removeEventListener('cut', onCutModelCells, true)
@@ -1410,8 +1461,12 @@ function pointerDocPos(view: ProseView, host: HTMLElement, ptr: { x: number; y: 
    * 指针在表格外（上方空隙 / 工具条 / 下方空隙）时，posAtCoords 可能把位置落到表格内部、
    * 表尾甚至表后位置。只要指针明显在表格上方，就不允许 head 超过表格起点；
    * 明显在表格下方，就不允许 head 回到表格终点之前 —— 否则从段落拖到表头上沿会把整表选中。
+   * 先用表格块自身的矩形粗筛，避免每帧对表格里所有单元格读一遍布局。
    */
   for (const block of host.querySelectorAll<HTMLElement>('.milkdown-table-block')) {
+    const outer = block.getBoundingClientRect()
+    // 粗筛：指针离这张表很远时没必要再去读每个单元格的布局
+    if (ptr.y < outer.top - 80 || ptr.y > outer.bottom + 80) continue
     const rect = visibleCellsRect(block)
     const range = tableBlockDocRange(view, block)
     if (!rect || !range) continue
@@ -1427,27 +1482,67 @@ function pointerDocPos(view: ProseView, host: HTMLElement, ptr: { x: number; y: 
   return coords.pos
 }
 
+/**
+ * 指针 → 文档位置的帧内缓存：同一帧里 refreshCrossBlockSelectionHead、syncBlocksNow、
+ * syncCellsNow 都会拿同一个指针算位置，之前每处都重新 elementFromPoint + posAtCoords
+ * （一个事件期会强制多次布局）。指针坐标、文档、视图位置都没变时直接复用。
+ */
+let pointerDocCache: {
+  view: ProseView
+  doc: ProseNode
+  x: number
+  y: number
+  top: number
+  pos: number | null
+} | null = null
+
 function docPosAtPointer(
   view: ProseView,
   host: HTMLElement,
   ptr: { x: number; y: number }
 ): number | null {
+  let top = 0
+  try {
+    top = Math.round((view.dom as HTMLElement).getBoundingClientRect().top)
+  } catch {
+    top = 0
+  }
+  const cache = pointerDocCache
+  if (
+    cache &&
+    cache.view === view &&
+    cache.doc === view.state.doc &&
+    cache.x === ptr.x &&
+    cache.y === ptr.y &&
+    cache.top === top
+  ) {
+    return cache.pos
+  }
+  let pos: number | null = null
   const block = findBlockAtPointer(host, ptr)
   if (block) {
     const base = codeBlockPos(view, block)
-    if (base == null) return null
-    const node = view.state.doc.nodeAt(base - 1)
-    if (node?.type.name !== 'code_block') return null
-    const cm = cmView(block)
-    const off = offsetAtPointerInBlock(block, node.textContent, ptr.x, ptr.y, cm)
-    if (off == null) return null
-    return base + Math.max(0, Math.min(node.textContent.length, off))
+    if (base == null) {
+      pos = null
+    } else {
+      const node = view.state.doc.nodeAt(base - 1)
+      if (node?.type.name !== 'code_block') {
+        pos = null
+      } else {
+        const cm = cmView(block)
+        const off = offsetAtPointerInBlock(block, node.textContent, ptr.x, ptr.y, cm)
+        pos = off == null ? null : base + Math.max(0, Math.min(node.textContent.length, off))
+      }
+    }
+  } else {
+    try {
+      pos = pointerDocPos(view, host, ptr)
+    } catch {
+      pos = null
+    }
   }
-  try {
-    return pointerDocPos(view, host, ptr)
-  } catch {
-    return null
-  }
+  pointerDocCache = { view, doc: view.state.doc, x: ptr.x, y: ptr.y, top, pos }
+  return pos
 }
 
 /** 位置所属代码块的内容起点（不在块内返回 null） */
@@ -1493,6 +1588,22 @@ function takeProseFocus(view: ProseView) {
  * 因此不执行。这时只能自己按文档位置构造 Range 铺进原生选区：
  * 选区存在，浏览器就会画出来，PM 的 DOMObserver 也会把它读回 state。
  */
+/**
+ * 记录上一次铺进原生选区的 Range 端点与浏览器实际选区状态。
+ * 拖选每帧都会调用 paintProseDomSelection，目标范围没变、浏览器选区也没被别人改过时
+ * 直接跳过 removeAllRanges/addRange —— 反复重写原生选区会触发整段选区重绘，是拖动卡顿的主因。
+ */
+let lastProsePaint: {
+  startNode: Node
+  startOffset: number
+  endNode: Node
+  endOffset: number
+  anchorNode: Node | null
+  anchorOffset: number
+  focusNode: Node | null
+  focusOffset: number
+} | null = null
+
 function paintProseDomSelection(view: ProseView, from: number, to: number) {
   try {
     /**
@@ -1511,13 +1622,38 @@ function paintProseDomSelection(view: ProseView, from: number, to: number) {
      */
     const a = view.domAtPos(lo, 1)
     const b = view.domAtPos(hi, -1)
+    const sel = document.getSelection()
+    if (!sel) return
+    const prev = lastProsePaint
+    if (
+      prev &&
+      prev.startNode === a.node &&
+      prev.startOffset === a.offset &&
+      prev.endNode === b.node &&
+      prev.endOffset === b.offset &&
+      sel.rangeCount > 0 &&
+      sel.anchorNode === prev.anchorNode &&
+      sel.anchorOffset === prev.anchorOffset &&
+      sel.focusNode === prev.focusNode &&
+      sel.focusOffset === prev.focusOffset
+    ) {
+      return
+    }
     const range = document.createRange()
     range.setStart(a.node, a.offset)
     range.setEnd(b.node, b.offset)
-    const sel = document.getSelection()
-    if (!sel) return
     sel.removeAllRanges()
     sel.addRange(range)
+    lastProsePaint = {
+      startNode: a.node,
+      startOffset: a.offset,
+      endNode: b.node,
+      endOffset: b.offset,
+      anchorNode: sel.anchorNode,
+      anchorOffset: sel.anchorOffset,
+      focusNode: sel.focusNode,
+      focusOffset: sel.focusOffset,
+    }
   } catch {
     /* 位置在块缝上时 domAtPos 会抛错，放弃这一次绘制 */
   }
@@ -1572,10 +1708,26 @@ function highlightRegistry(): HighlightRegistryLike | null {
 }
 
 export function clearTableDragHighlight() {
+  lastTableHighlight = null
   try {
     highlightRegistry()?.delete(TABLE_DRAG_HIGHLIGHT)
   } catch {
     /* 旧内核不支持时忽略 */
+  }
+  setTableDragOutsideClass(false)
+}
+
+/**
+ * 表格拖选覆盖到表外文字时，那段文字由 `::highlight(weft-drag-outside)` 单独上色，
+ * 原生选区的 `::selection` 必须在这期间对表外段落透明，否则同一段文字被半透明青色叠两次，
+ * 颜色翻倍成「双重阴影」。用根节点上的类做开关，CSS 只需让这个类下的正文选区透明；
+ * 表格单元格仍由整格染色负责（其 ::selection 本来就是透明的）。
+ */
+function setTableDragOutsideClass(on: boolean) {
+  try {
+    document.documentElement.classList.toggle('weft-table-drag', on)
+  } catch {
+    /* 无 DOM 环境忽略 */
   }
 }
 
@@ -1611,19 +1763,80 @@ function tableDragOutsideRange(
   }
 }
 
+/**
+ * 行内代码被选中时给 `code` 加类：它的灰底/边框和选区色叠在一起，会被看成「左右多出
+ * 一截空白块」。用类在原生选区变化时切换（`:has(::selection)` 在 Chrome 里不可靠），
+ * 选中期间把代码自身底色/边框让位，只留选区一层。
+ */
+function syncInlineCodeSelectedClass() {
+  try {
+    const sel = document.getSelection()
+    const selected = new Set<Element>()
+    if (sel && sel.rangeCount) {
+      for (let i = 0; i < sel.rangeCount; i += 1) {
+        const range = sel.getRangeAt(i)
+        if (range.collapsed) continue
+        const startEl =
+          range.startContainer.nodeType === 1
+            ? (range.startContainer as Element)
+            : range.startContainer.parentElement
+        const endEl =
+          range.endContainer.nodeType === 1
+            ? (range.endContainer as Element)
+            : range.endContainer.parentElement
+        const root = range.commonAncestorContainer
+        const rootEl = root.nodeType === 1 ? (root as Element) : root.parentElement
+        if (rootEl) {
+          rootEl.querySelectorAll('code').forEach((code) => {
+            if (sel.containsNode(code, true)) selected.add(code)
+          })
+        }
+        const sc = startEl?.closest('code')
+        if (sc && sel.containsNode(sc, true)) selected.add(sc)
+        const ec = endEl?.closest('code')
+        if (ec && sel.containsNode(ec, true)) selected.add(ec)
+      }
+    }
+    document.querySelectorAll('code.weft-inline-selected').forEach((code) => {
+      if (!selected.has(code)) code.classList.remove('weft-inline-selected')
+    })
+    selected.forEach((code) => {
+      if (!code.classList.contains('weft-inline-selected')) code.classList.add('weft-inline-selected')
+    })
+  } catch {
+    /* 选区不可读时忽略 */
+  }
+}
+
+/** 上一次表格拖选的表外高亮范围：范围没变就不重建 Highlight 对象（每帧重建会触发样式重算） */
+let lastTableHighlight: { doc: ProseNode; anchor: number; head: number } | null = null
+
 /** 给表格拖选的表外正文铺/清高亮；不支持 Highlight API 时静默跳过（原生选区仍生效） */
 function paintTableDragHighlight(view: ProseView, anchorPos: number, headPos: number) {
   const registry = highlightRegistry()
   const HighlightCtor = (globalThis as unknown as { Highlight?: new (range: Range) => unknown })
     .Highlight
   if (!registry || typeof HighlightCtor !== 'function') return
+  const doc = view.state.doc
+  if (
+    lastTableHighlight &&
+    lastTableHighlight.doc === doc &&
+    lastTableHighlight.anchor === anchorPos &&
+    lastTableHighlight.head === headPos
+  ) {
+    return
+  }
   try {
     const range = tableDragOutsideRange(view, anchorPos, headPos)
     if (!range) {
+      lastTableHighlight = null
       registry.delete(TABLE_DRAG_HIGHLIGHT)
+      setTableDragOutsideClass(false)
       return
     }
     registry.set(TABLE_DRAG_HIGHLIGHT, new HighlightCtor(range))
+    lastTableHighlight = { doc, anchor: anchorPos, head: headPos }
+    setTableDragOutsideClass(true)
   } catch {
     /* 位置在块缝上时忽略这一次上色 */
   }
@@ -1667,11 +1880,13 @@ function modelPosOutsideBlocks(doc: ProseNode, pos: number, dir: 1 | -1): number
 
 /** 拖选起点（正文起手是按下那一刻的文档位置，块内起手是 CM 里的位置映射回来） */
 let dragAnchorDoc: number | null = null
+let dragAnchorBlock: HTMLElement | null = null
 let cmAnchorDoc: number | null = null
 let cmOriginBlock: HTMLElement | null = null
 
 export function beginDragSelectionAnchor(view: ProseView, host: HTMLElement) {
   dragAnchorDoc = null
+  dragAnchorBlock = null
   cmAnchorDoc = null
   cmOriginBlock = null
   holdSelectionAfterDrag = false
@@ -1680,6 +1895,9 @@ export function beginDragSelectionAnchor(view: ProseView, host: HTMLElement) {
   clearCellTintStyle()
   const ptr = getEditorSelectPointer()
   dragAnchorDoc = ptr ? docPosAtPointer(view, host, ptr) : null
+  if (ptr && dragAnchorDoc != null && enclosingCodeBlockStart(view.state.doc, dragAnchorDoc) != null) {
+    dragAnchorBlock = findBlockAtPointer(host, ptr)
+  }
 }
 
 /** 块内起手时把 CM 里的字符位置映射回文档位置，作为整段选区的锚点 */
@@ -1715,6 +1933,49 @@ export function refreshCrossBlockSelectionHead(view: ProseView, host: HTMLElemen
     const tableAnchor = dragAnchorDoc
     if (tableAnchor == null) return
     const doc = view.state.doc
+    /**
+     * 冷代码块（未聚焦、contenteditable=false）内起手 → 拖到正文：
+     * 这种块按正文起手处理（不是 CM 起手），但没有逐帧补画，正文那半在拖动过程中
+     * 完全没有原生选区高亮，只有整块染色 —— 看起来就是「块被选中了、文字没选中」，
+     * 松手收尾时才被补上。这里和表格内起手一样，逐帧把块外那段正文铺进原生选区。
+     * 拖选期间块本身只留 `.weft-range-sel` 一层染色（CSS 同时把冷块的 ::selection 隐藏）。
+     */
+    const codeStart = enclosingCodeBlockStart(doc, tableAnchor)
+    if (codeStart != null) {
+      let rawHead = docPosAtPointer(view, host, ptr)
+      if (rawHead == null) return
+      const blockEl = dragAnchorBlock
+      const blockNode = doc.nodeAt(codeStart)
+      const blockTo = codeStart + (blockNode?.nodeSize ?? 0)
+      const hit = document.elementFromPoint(ptr.x, ptr.y)
+      const hitEl = hit instanceof Element ? hit : null
+      const hitOrigin = !!blockEl && hitEl?.closest('.milkdown-code-block') === blockEl
+      // 指针还在起手那个代码块里：块内本身就是原生文字选区，不整块染色、不重画
+      if (hitOrigin && rawHead > codeStart && rawHead < blockTo) {
+        crossTrace('code:in-origin', { y: Math.round(ptr.y) })
+        return
+      }
+      if (rawHead >= codeStart && rawHead <= blockTo) {
+        /**
+         * 指针已经离开代码块（或在块的留白边缘），但 posAtCoords 仍把位置映回块内。
+         * 按指针相对块的位置钳到块外最近的正文：向上取块前、向下取块后，
+         * 否则正文那半会算成空范围（拖选卡在块边缘时只有整块染色、没有文字高亮）。
+         */
+        const rect = blockEl?.getBoundingClientRect()
+        const above = rect ? ptr.y < rect.top + rect.height / 2 : rawHead < tableAnchor
+        rawHead = above ? textPosBefore(view, codeStart) : textPosAfter(view, blockTo)
+      }
+      const down = tableAnchor <= rawHead
+      const paintFrom = modelPosOutsideBlocks(doc, tableAnchor, down ? 1 : -1)
+      const paintTo = modelPosOutsideBlocks(doc, rawHead, down ? -1 : 1)
+      if (paintFrom == null || paintTo == null || paintFrom === paintTo) {
+        crossTrace('code:unmapped', { anchor: tableAnchor, rawHead, paintFrom, paintTo })
+        return
+      }
+      paintProseDomSelection(view, paintFrom, paintTo)
+      crossTrace('code:paint', { anchor: tableAnchor, head: rawHead, from: paintFrom, to: paintTo })
+      return
+    }
     if (!posInTable(doc, tableAnchor)) return
     const hit = document.elementFromPoint(ptr.x, ptr.y)
     const hitEl = hit instanceof Element ? hit : null
@@ -1843,6 +2104,7 @@ export function finalizeProseCrossBlockSelection(view: ProseView, host: HTMLElem
   const originBlock = wasCm ? cmOriginBlock : null
   const head = ptr ? docPosAtPointer(view, host, ptr) : null
   dragAnchorDoc = null
+  dragAnchorBlock = null
   cmAnchorDoc = null
   cmOriginBlock = null
 
@@ -1987,6 +2249,13 @@ export function finalizeProseCrossBlockSelection(view: ProseView, host: HTMLElem
 
   syncCodeBlocksInSelection(view, host)
   collapseTintedCmSelections(host)
+  /**
+   * 松手后**保留**表外高亮与 `weft-table-drag` 类：拖动中和松手后始终由同一层
+   * `::highlight` 上色。之前松手就把高亮清掉、换回原生 `::selection` 上色，
+   * 两种绘制方式算出来的行框矩形不一致（Highlight 铺满整行高度，原生选区只包字行），
+   * 看起来就是「松手前后文字背景粗细不一样」。高亮和类只在选区被清掉 / 被替换时
+   * （beginDragSelectionAnchor、clearCrossBlockDragSelection、syncCellsNow 无实时范围等）才清。
+   */
 }
 
 let syncingBlocks = false
@@ -2033,6 +2302,14 @@ function syncCellsNow(view: ProseView, host: HTMLElement) {
   if (style.textContent !== css) style.textContent = css
 }
 
+function isTableDragClassOn() {
+  try {
+    return document.documentElement.classList.contains('weft-table-drag')
+  } catch {
+    return false
+  }
+}
+
 /**
  * 拖选过程中的实时范围：按下那一刻的文档位置 → 当前指针位置。
  *
@@ -2055,9 +2332,10 @@ function syncBlocksNow(view: ProseView, host: HTMLElement) {
   const live = liveDragRange(view, host)
   const active = document.activeElement
   const { from, to, empty } = view.state.selection
+  const blocks = atomicBlockEls(host)
   const engaged = new Set<HTMLElement>()
 
-  atomicBlockEls(host).forEach((el) => {
+  blocks.forEach((el) => {
     const range = blockDocRange(view, el)
     if (!range) return
     // 块内容区间：两个端点都在里面 = 块内字符级选区，整块语义不介入
@@ -2077,7 +2355,7 @@ function syncBlocksNow(view: ProseView, host: HTMLElement) {
     if (!on) return
 
     engaged.add(el)
-    el.classList.add('weft-range-sel')
+    if (!el.classList.contains('weft-range-sel')) el.classList.add('weft-range-sel')
     /**
      * 这里**不能**再清块内 CM 选区。
      * `cm.dispatch` 会让 CM 重新绘制并把「折叠在块内」的选区写进 DOM，
@@ -2087,9 +2365,9 @@ function syncBlocksNow(view: ProseView, host: HTMLElement) {
      */
   })
 
-  atomicBlockEls(host).forEach((el) => {
+  blocks.forEach((el) => {
     if (engaged.has(el)) return
-    el.classList.remove('weft-range-sel')
+    if (el.classList.contains('weft-range-sel')) el.classList.remove('weft-range-sel')
   })
 }
 

@@ -160,6 +160,8 @@ const SAMPLE = `(() => {
       active: b.contains(active),
     })),
     tintStyle: (document.getElementById('weft-cell-tint-style')?.textContent || '').length,
+    tdrag: document.documentElement.classList.contains('weft-table-drag'),
+    dragLog: (window.__dragLog || []).slice(-2),
     active: active ? active.tagName + '.' + String(active.className).split(' ').slice(0, 2).join('.') : null,
     focused: document.hasFocus(),
   }
@@ -280,13 +282,19 @@ async function main() {
         await mouse(cdp, 'mouseMoved', x, y, 1)
         await sleep(26)
         trace.push(await ev(cdp, SAMPLE))
+        if (process.env.SHOT === '1' && i === 14) {
+          const r = await cdp.send('Page.captureScreenshot', { format: 'png' })
+          const out = path.join(os.tmpdir(), 'weft-code-cold-' + (process.env.COLD ? 'cold' : 'warm') + '.png')
+          fs.writeFileSync(out, Buffer.from(r.data, 'base64'))
+          console.log('   SHOT', out)
+        }
       }
       await mouse(cdp, 'mouseReleased', b.x, b.y, 0)
       await sleep(320)
       const after = await ev(cdp, SAMPLE)
       const copy = await ev(cdp, COPY)
       const fmt = (s) =>
-        `dom=${String(s.domLen).padStart(3)} [${s.anchorIn}→${s.focusIn}] pm=${s.pm ? `${s.pm.from}-${s.pm.to}(${s.pm.type})` : '-'} tint=${s.blocks.map((x) => (x.tint ? 1 : 0)).join('')} ce=${s.blocks.map((x) => (x.ce === 'true' ? 1 : 0)).join('')} cmSel=${s.blocks.map((x) => x.cmSel).join(',')} act=${s.active} ${JSON.stringify(s.domText)}`
+        `dom=${String(s.domLen).padStart(3)} [${s.anchorIn}→${s.focusIn}] pm=${s.pm ? `${s.pm.from}-${s.pm.to}(${s.pm.type})` : '-'} tint=${s.blocks.map((x) => (x.tint ? 1 : 0)).join('')} ce=${s.blocks.map((x) => (x.ce === 'true' ? 1 : 0)).join('')} cmSel=${s.blocks.map((x) => x.cmSel).join(',')} act=${s.active} ${s.tdrag === undefined ? '' : 'drag=' + s.tdrag} ${JSON.stringify(s.domText)} LOG=${JSON.stringify(s.dragLog||[])}`
       trace.forEach((s, idx) => console.log(`   ${String(Math.round(((idx + 1) / steps) * 100)).padStart(3)}% ${fmt(s)}`))
       console.log(`   松手 ${fmt(after)}`)
       if (process.argv.includes('--dom')) {
@@ -319,12 +327,15 @@ async function main() {
     if (run('table-in-up')) {
       await dragCase('D 表格后段落 → 向上拖进表格', `window.__p.tableBottom`, `window.__p.cell12`)
     }
+    if (run('code-cold-up-table')) {
+      await dragCase('G 冷代码块 → 向上拖过表格到表前段落', `window.__p.codeL1`, `window.__p.tableTop`, 20)
+    }
     if (run('code-down')) {
       // 先点进代码块进入编辑态，再拖出
       await reset()
       const l1 = await ev(cdp, `window.__p.codeL1`)
-      await clickAt(l1)
-      console.log('\n== E 代码块（编辑态）→ 向下拖到代码块后段落')
+      if (!process.env.COLD) await clickAt(l1)
+      console.log(process.env.COLD ? '\n== E2 代码块（冷块）→ 向下拖到代码块后段落' : '\n== E 代码块（编辑态）→ 向下拖到代码块后段落')
       console.log('   点击后', JSON.stringify(await ev(cdp, SAMPLE)))
       const a = await ev(cdp, `window.__p.codeL1`)
       const b = await ev(cdp, `window.__p.codeBottom`)
@@ -338,11 +349,17 @@ async function main() {
         await mouse(cdp, 'mouseMoved', x, y, 1)
         await sleep(26)
         trace.push(await ev(cdp, SAMPLE))
+        if (process.env.SHOT === '1' && i === 14) {
+          const r = await cdp.send('Page.captureScreenshot', { format: 'png' })
+          const out = path.join(os.tmpdir(), 'weft-code-cold-' + (process.env.COLD ? 'cold' : 'warm') + '.png')
+          fs.writeFileSync(out, Buffer.from(r.data, 'base64'))
+          console.log('   SHOT', out)
+        }
       }
       await mouse(cdp, 'mouseReleased', b.x, b.y, 0)
       await sleep(320)
       const fmt = (s) =>
-        `dom=${String(s.domLen).padStart(3)} [${s.anchorIn}→${s.focusIn}] pm=${s.pm ? `${s.pm.from}-${s.pm.to}(${s.pm.type})` : '-'} tint=${s.blocks.map((x) => (x.tint ? 1 : 0)).join('')} ce=${s.blocks.map((x) => (x.ce === 'true' ? 1 : 0)).join('')} cmSel=${s.blocks.map((x) => x.cmSel).join(',')} act=${s.active} ${JSON.stringify(s.domText)}`
+        `dom=${String(s.domLen).padStart(3)} [${s.anchorIn}→${s.focusIn}] pm=${s.pm ? `${s.pm.from}-${s.pm.to}(${s.pm.type})` : '-'} tint=${s.blocks.map((x) => (x.tint ? 1 : 0)).join('')} ce=${s.blocks.map((x) => (x.ce === 'true' ? 1 : 0)).join('')} cmSel=${s.blocks.map((x) => x.cmSel).join(',')} act=${s.active} ${s.tdrag === undefined ? '' : 'drag=' + s.tdrag} ${JSON.stringify(s.domText)}`
       trace.forEach((s, idx) => console.log(`   ${String(Math.round(((idx + 1) / 14) * 100)).padStart(3)}% ${fmt(s)}`))
       console.log(`   松手 ${fmt(await ev(cdp, SAMPLE))}`)
       console.log(`   复制 ${JSON.stringify(await ev(cdp, COPY))}`)
@@ -351,8 +368,8 @@ async function main() {
     if (run('code-up')) {
       await reset()
       const l1 = await ev(cdp, `window.__p.codeL1`)
-      await clickAt(l1)
-      console.log('\n== F 代码块（编辑态）→ 向上拖到代码块前段落')
+      if (!process.env.COLD) await clickAt(l1)
+      console.log(process.env.COLD ? '\n== F2 代码块（冷块）→ 向上拖到代码块前段落' : '\n== F 代码块（编辑态）→ 向上拖到代码块前段落')
       const a = await ev(cdp, `window.__p.codeL1`)
       const b = await ev(cdp, `window.__p.codeTop`)
       console.log(`   from ${JSON.stringify(a)} -> ${JSON.stringify(b)}`)
@@ -366,11 +383,17 @@ async function main() {
         await mouse(cdp, 'mouseMoved', x, y, 1)
         await sleep(26)
         trace.push(await ev(cdp, SAMPLE))
+        if (process.env.SHOT === '1' && i === 14) {
+          const r = await cdp.send('Page.captureScreenshot', { format: 'png' })
+          const out = path.join(os.tmpdir(), 'weft-code-cold-' + (process.env.COLD ? 'cold' : 'warm') + '.png')
+          fs.writeFileSync(out, Buffer.from(r.data, 'base64'))
+          console.log('   SHOT', out)
+        }
       }
       await mouse(cdp, 'mouseReleased', b.x, b.y, 0)
       await sleep(320)
       const fmt = (s) =>
-        `dom=${String(s.domLen).padStart(3)} [${s.anchorIn}→${s.focusIn}] pm=${s.pm ? `${s.pm.from}-${s.pm.to}(${s.pm.type})` : '-'} tint=${s.blocks.map((x) => (x.tint ? 1 : 0)).join('')} ce=${s.blocks.map((x) => (x.ce === 'true' ? 1 : 0)).join('')} cmSel=${s.blocks.map((x) => x.cmSel).join(',')} act=${s.active} ${JSON.stringify(s.domText)}`
+        `dom=${String(s.domLen).padStart(3)} [${s.anchorIn}→${s.focusIn}] pm=${s.pm ? `${s.pm.from}-${s.pm.to}(${s.pm.type})` : '-'} tint=${s.blocks.map((x) => (x.tint ? 1 : 0)).join('')} ce=${s.blocks.map((x) => (x.ce === 'true' ? 1 : 0)).join('')} cmSel=${s.blocks.map((x) => x.cmSel).join(',')} act=${s.active} ${s.tdrag === undefined ? '' : 'drag=' + s.tdrag} ${JSON.stringify(s.domText)}`
       trace.forEach((s, idx) => console.log(`   ${String(Math.round(((idx + 1) / 14) * 100)).padStart(3)}% ${fmt(s)}`))
       console.log(`   松手 ${fmt(await ev(cdp, SAMPLE))}`)
       console.log(`   复制 ${JSON.stringify(await ev(cdp, COPY))}`)
