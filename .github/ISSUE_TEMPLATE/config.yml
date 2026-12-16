@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 参与共建与讨论
+    url: https://github.com/shuaicake/M/discussions
+    about: 想认领任务、聊想法，或者不确定是不是 Bug，可以来这里。

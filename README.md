@@ -2,7 +2,9 @@
 
 写作、流程图和截图放在一起的 Windows 桌面工具。用 Markdown 写文档，在正文里画 Mermaid 图，需要配图时直接截图、标注、贴到文档上。
 
-当前版本 `0.1.0`。
+当前版本 `0.1.0`。项目采用 [MIT](LICENSE) 许可证。
+
+> 官方下载仅通过 [GitHub Releases](https://github.com/shuaicake/M/releases) 发布，其他站点提供的 M 安装包均非官方。
 
 ## 能做什么
 
@@ -266,3 +268,18 @@ M/
 | `node_modules/` | npm 安装的依赖，不提交、不手改。 |
 
 文档和设置保存在本机用户数据目录。卸载安装包时默认不删除这些数据。
+
+## 参与贡献
+
+欢迎提交 Issue 和 Pull Request。开发环境、提交规范与 PR 流程见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
+CI 会在每次 PR 时自动执行类型检查和构建。当前可认领的方向：
+
+- macOS 适配（窗口红绿灯、应用菜单、`open-file`、屏幕录制权限、文件关联）
+- 自动化测试（把 `scripts/` 下的探针整理成测试）
+- 大文档渲染性能
+- README 截图、英文文案校对
+
+## 许可证
+
+本项目采用 [MIT](LICENSE) 许可证。

@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "description": "M — 写作、流程图与截图一体的桌面工具",
   "main": "main.cjs",
-  "author": "Miao",
+  "author": "shuaicake",
   "license": "MIT",
   "private": true,
   "scripts": {
@@ -57,7 +57,7 @@
   "build": {
     "appId": "com.miao.m",
     "productName": "M",
-    "copyright": "Copyright © 2026 M",
+    "copyright": "Copyright © 2026 shuaicake",
     "asar": true,
     "asarUnpack": [
       "node_modules/uiohook-napi/**"
