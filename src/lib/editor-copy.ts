@@ -8,7 +8,7 @@ import {
   isProseCrossBlockDrag,
 } from './selection-guard'
 import { DOMSerializer, type MarkType, type Node as ProseNode } from '@milkdown/kit/prose/model'
-import { Selection, TextSelection } from '@milkdown/kit/prose/state'
+import { AllSelection, Selection, TextSelection } from '@milkdown/kit/prose/state'
 import { CellSelection } from '@milkdown/kit/prose/tables'
 import type { EditorView as ProseView } from '@milkdown/kit/prose/view'
 
@@ -2346,6 +2346,48 @@ export function syncCodeBlocksInSelection(view: ProseView, host: HTMLElement) {
   }
 }
 
+/**
+ * 当前 TextSelection 是否恰好覆盖了「一个单元格的全部内容」。
+ * 命中时返回该单元格的节点范围，用于把它按整格染色（Ctrl+A 第一级）。
+ */
+function wholeCellTextSelection(view: ProseView): { from: number; to: number } | null {
+  const sel = view.state.selection
+  if (!(sel instanceof TextSelection) || sel.empty) return null
+  const { from, to } = sel
+  const $from = sel.$from
+  // 找 $from 所在的最近单元格
+  let cellDepth = -1
+  for (let depth = $from.depth; depth > 0; depth -= 1) {
+    const name = $from.node(depth).type.name
+    if (name === 'table_cell' || name === 'table_header') {
+      cellDepth = depth
+      break
+    }
+    if (name === 'table') break
+  }
+  if (cellDepth <= 0) return null
+  const cellFrom = $from.before(cellDepth)
+  const cellTo = $from.after(cellDepth)
+  // 单元格内第一个 / 最后一个「可放文本的位置」：从 cell 内容起点 / 终点往里找最近 inline 文本位
+  const doc = view.state.doc
+  const firstText = (() => {
+    for (let p = cellFrom + 1; p < cellTo; p += 1) {
+      if (doc.resolve(p).parent.inlineContent) return p
+    }
+    return null
+  })()
+  const lastText = (() => {
+    for (let p = cellTo - 1; p > cellFrom; p -= 1) {
+      if (doc.resolve(p).parent.inlineContent) return p
+    }
+    return null
+  })()
+  if (firstText == null || lastText == null) return null
+  // 选区覆盖 cell 内全部文本（含首尾）才按整格染色
+  if (from <= firstText && to >= lastText) return { from: cellFrom, to: cellTo }
+  return null
+}
+
 /** 整格选中染色：拖选过程中按实时范围算，松手后按快照算，普通整格选区（CellSelection）按模型算 */
 function syncCellsNow(view: ProseView, host: HTMLElement) {
   const live = liveDragRange(view, host)
@@ -2354,9 +2396,19 @@ function syncCellsNow(view: ProseView, host: HTMLElement) {
   else {
     const held = liveCellSelection(view)
     if (held) selected = held.ranges
-    else {
+    else if (view.state.selection instanceof AllSelection) {
+      // 全文选中（AllSelection）时不做整格染色：整篇里所有表格的单元格都写进动态 <style>
+      // 会触发全文档样式重算（大文档实测 ~1s），全选/取消全选会明显卡。这里退回原生 ::selection 上色。
+      selected = []
+    } else {
       const modelCells = modelCellSelection(view)
       if (modelCells) selected = modelCells.ranges
+      else {
+        // Ctrl+A 第一级：TextSelection 恰好覆盖整个单元格内容时，也按整格染色（只染这一格），
+        // 否则只有文字被原生 ::selection 铺色、格子背景没铺满，和整表那级的观感不一致。
+        const cell = wholeCellTextSelection(view)
+        if (cell) selected = [cell]
+      }
     }
   }
   const selectors: string[] = []
@@ -2424,8 +2476,14 @@ function syncBlocksNow(view: ProseView, host: HTMLElement) {
     }
     if (!on && held) on = rangesIntersect(held.from, held.to, range.from, range.to)
     if (!on && !live && !held && !empty) {
-      // 键盘扩选 / 松手后的普通选区：只认模型范围，且块内有焦点时不算（那是在块里编辑）
-      if (!(active && el.contains(active))) on = rangesIntersect(from, to, range.from, range.to)
+      // 键盘扩选 / 松手后的普通选区：只认模型范围，且块内有焦点时不算（那是在块里编辑）。
+      // 例外：全选全文（AllSelection）时即使焦点还停在块内 CM 里也照常整块染色——
+      // 代码块里按 Mod+A 的第二下会经 dispatch → selectionUpdated 立刻触发本函数，
+      // 那时 prose.focus() 还没生效、activeElement 仍是块内 .cm-content，按「块内有焦点」
+      // 判断会把当前块漏掉，只剩它退回原生逐行染色、和别的块不一致。
+      if (!(active && el.contains(active)) || view.state.selection instanceof AllSelection) {
+        on = rangesIntersect(from, to, range.from, range.to)
+      }
     }
     if (!on) return
 
