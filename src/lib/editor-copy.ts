@@ -1274,7 +1274,7 @@ export function attachUnifiedCopy(
   host.addEventListener('drop', onDrop, true)
   host.addEventListener('beforeinput', onBeforeInput, true)
   // 行内代码的选中态类：选区每次变化（含拖选）都同步一次，决定它的底色/边框是否让位
-  const onSelectionChange = () => syncInlineCodeSelectedClass()
+  const onSelectionChange = () => syncInlineCodeSelectedClass(getView())
   document.addEventListener('selectionchange', onSelectionChange)
 
   return () => {
@@ -1763,12 +1763,80 @@ function tableDragOutsideRange(
   }
 }
 
+type PausableDomObserver = {
+  stop: () => void
+  start: () => void
+  observer?: {
+    disconnect: () => void
+    observe: (target: Node, options: MutationObserverInit) => void
+  } | null
+}
+
+/** 与 prosemirror-view 的 DOMObserver 完全一致的观察选项，重连时不能少任何一项 */
+const PROSE_OBSERVE_OPTIONS: MutationObserverInit = {
+  childList: true,
+  characterData: true,
+  characterDataOldValue: true,
+  attributes: true,
+  attributeOldValue: true,
+  subtree: true,
+}
+
+/**
+ * 临时让 ProseMirror 的 MutationObserver 看不见这次 DOM 改动。
+ *
+ * 为什么必须这样：给 PM 托管的 `<code>` 切 `.weft-inline-selected` 只是样式开关，
+ * 不是文档内容变化。若被 PM 的 DOMObserver 记到，属性变更会被当成外部改 DOM 并把
+ * 所在节点标脏，随后 `updateState` 整篇重画 → Milkdown 列表项等自定义节点视图被
+ * 销毁重建 → 列表项挂载时的 `scheduleRestore` 拿全选（AllSelection）的 anchor/head
+ * 回放成文档开头的折叠选区，表现就是「Ctrl+A 全选后闪一下选区消失」。
+ *
+ * 这里只摘掉原生 observer 的连接（不动 PM 的 selectionchange 监听与队列），改完立即
+ * 用同一组选项重新 observe，期间产生的样式类变更不会进入 PM 的记录队列。
+ */
+function withoutProseMutations(view: ProseView | null, mutate: () => void) {
+  const o = view
+    ? (view as unknown as { domObserver?: PausableDomObserver }).domObserver
+    : null
+  const mo = o?.observer
+  const dom = view ? (view as unknown as { dom?: HTMLElement }).dom : null
+  // 拖选冻结期间 observer 本来就被摘掉了，直接改即可
+  if (!view || !mo || !dom || frozenView === view) {
+    mutate()
+    return
+  }
+  try {
+    mo.disconnect()
+  } catch {
+    mutate()
+    return
+  }
+  try {
+    mutate()
+  } finally {
+    try {
+      mo.observe(dom, PROSE_OBSERVE_OPTIONS)
+    } catch {
+      /* 重新连接失败时退回 PM 自己的 stop/start 体系，下次事务会重连 */
+      try {
+        o?.stop()
+        o?.start()
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+}
+
 /**
  * 行内代码被选中时给 `code` 加类：它的灰底/边框和选区色叠在一起，会被看成「左右多出
  * 一截空白块」。用类在原生选区变化时切换（`:has(::selection)` 在 Chrome 里不可靠），
  * 选中期间把代码自身底色/边框让位，只留选区一层。
+ *
+ * 注意：类切换必须放在 `withoutProseMutations` 里，否则会触发 PM 整篇重画并弄丢选区
+ * （见该函数注释）。
  */
-function syncInlineCodeSelectedClass() {
+function syncInlineCodeSelectedClass(view?: ProseView | null) {
   try {
     const sel = document.getSelection()
     const selected = new Set<Element>()
@@ -1797,11 +1865,18 @@ function syncInlineCodeSelectedClass() {
         if (ec && sel.containsNode(ec, true)) selected.add(ec)
       }
     }
+    const toRemove: Element[] = []
     document.querySelectorAll('code.weft-inline-selected').forEach((code) => {
-      if (!selected.has(code)) code.classList.remove('weft-inline-selected')
+      if (!selected.has(code)) toRemove.push(code)
     })
+    const toAdd: Element[] = []
     selected.forEach((code) => {
-      if (!code.classList.contains('weft-inline-selected')) code.classList.add('weft-inline-selected')
+      if (!code.classList.contains('weft-inline-selected')) toAdd.push(code)
+    })
+    if (!toRemove.length && !toAdd.length) return
+    withoutProseMutations(view ?? null, () => {
+      for (const code of toRemove) code.classList.remove('weft-inline-selected')
+      for (const code of toAdd) code.classList.add('weft-inline-selected')
     })
   } catch {
     /* 选区不可读时忽略 */

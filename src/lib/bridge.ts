@@ -134,6 +134,7 @@ function createMockBridge(): WeftBridge {
         content: files[file] ?? '',
         mtime: Date.now(),
       }),
+      imageInfo: async (file) => ({ path: file, size: 0, mtime: Date.now() }),
       writeFile: async (file, content) => {
         files[file] = content
         saveDemoFiles(files)

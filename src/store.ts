@@ -402,6 +402,9 @@ export const useWeft = create<WeftState>((set, get) => ({
   folderAsk: null,
 
   async init() {
+    // 界面默认带一份演示树（用于纯浏览器预览 / 首屏）；真实启动时先清掉，否则渲染层会一直
+    // 显示演示数据，之后 openFile 打开的文档也挂不上去。真实会话由下面 restoreSession 重建。
+    set({ rootPath: null, tree: null, expanded: {}, docs: [], activePath: null, panePaths: { p1: null } })
     const raw = await bridge.settings.get()
     set({ findOptions: loadFindToggles() })
     const merged = { ...defaultSettings, ...raw }
@@ -579,9 +582,9 @@ export const useWeft = create<WeftState>((set, get) => ({
         continue
       }
 
-      // 文件不在当前工作区里：先把它的目录当工作区，否则侧栏 / 大纲都对不上
+      // 已有真实工作区时，外部文件作为游离标签打开，不替换当前文件夹；空工作区才加载所在目录
       const dir = target.replace(/[\\/][^\\/]*$/, '')
-      if (!root || !withinPath(root, target)) {
+      if (!root || root.startsWith('weft://')) {
         await get().loadFolder(dir)
         root = get().rootPath
       }
@@ -619,7 +622,7 @@ export const useWeft = create<WeftState>((set, get) => ({
     if (!files.length) return
     const first = files[0]
     const root = get().rootPath
-    if (!root || !withinPath(root, first)) {
+    if (!root || root.startsWith('weft://')) {
       await get().loadFolder(dirName(first))
     }
     for (const file of files) {
@@ -987,6 +990,8 @@ export const useWeft = create<WeftState>((set, get) => ({
 
   updateDoc(path, content, options) {
     const previous = get().docs.find((doc) => doc.path === path)
+    // 图片是只读查看器，不参与文本编辑 / 自动保存
+    if (previous?.kind === 'image') return
     if (!options?.skipHistory && previous && previous.kind === 'markdown' && previous.content !== content) {
       recordChange(path, previous.content, content)
     }

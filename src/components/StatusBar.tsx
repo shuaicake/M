@@ -22,13 +22,16 @@ export function StatusBar() {
   const active = docs.find((doc) => doc.path === activePath)
   const stats = useMemo(() => countWords(active?.content ?? ''), [active?.content])
   const isCode = active?.kind === 'code'
+  const isImage = active?.kind === 'image'
 
   const [codeStatus, setCodeStatus] = useState<CodeEditorStatus | null>(() => getCodeEditorStatus())
   useEffect(() => subscribeCodeEditorStatus(setCodeStatus), [])
 
   return (
     <div className="statusbar">
-      {isCode ? (
+      {isImage ? (
+        <span className="statusbar__item">图片 · 只读查看</span>
+      ) : isCode ? (
         <span className="statusbar__item">
           {codeStatus ? `${codeStatus.line} 行 · ${codeStatus.col} 列` : '—'}
           <span style={{ opacity: 0.55 }}>·</span>
@@ -41,12 +44,14 @@ export function StatusBar() {
           {stats.chars} 字符
         </span>
       )}
-      <span className="statusbar__item">
-        <Icon name="file" size={11} />
-        {active ? (active.dirty ? '未保存' : '已保存') : '未打开文档'}
-      </span>
+      {isImage ? null : (
+        <span className="statusbar__item">
+          <Icon name="file" size={11} />
+          {active ? (active.dirty ? '未保存' : '已保存') : '未打开文档'}
+        </span>
+      )}
       <span className="statusbar__spacer" />
-      {isCode ? (
+      {isImage ? null : isCode ? (
         <span className="statusbar__item">{codeStatus?.language || '纯文本'}</span>
       ) : (
         <>

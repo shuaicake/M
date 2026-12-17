@@ -77,6 +77,7 @@ contextBridge.exposeInMainWorld('weft', {
   fs: {
     readTree: (root, maxDepth, remember) => invoke('fs:readTree', root, maxDepth, remember),
     readFile: (file) => invoke('fs:readFile', file),
+    imageInfo: (file) => invoke('fs:imageInfo', file),
     writeFile: (file, content) => invoke('fs:writeFile', file, content),
     createFile: (file, content) => invoke('fs:createFile', file, content),
     createFolder: (dir) => invoke('fs:createFolder', dir),

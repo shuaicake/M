@@ -111,11 +111,24 @@ const CODE_EXT = new Set([
 
 const OPENABLE_EXT = new Set([...MD_EXT, ...CODE_EXT])
 
+/** 图片文件：在 M 里以只读图片查看器打开（不是 CodeMirror 源码） */
+const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg', '.ico', '.avif'])
+
+const VIEWABLE_EXT = new Set([...OPENABLE_EXT, ...IMAGE_EXT])
+
 function isOpenableFile(fileName) {
-  if (CODE_EXT.has(path.extname(fileName).toLowerCase()) || MD_EXT.has(path.extname(fileName).toLowerCase())) {
+  if (VIEWABLE_EXT.has(path.extname(fileName).toLowerCase())) {
     return true
   }
   return /^dockerfile(\.[\w-]+)?$/i.test(fileName)
+}
+
+/** 校验渲染层传来的图片绝对路径，返回规范路径 */
+function guardImagePath(target) {
+  if (typeof target !== 'string' || target.length === 0) throw new Error('Invalid path')
+  const resolved = path.resolve(target)
+  if (!IMAGE_EXT.has(path.extname(resolved).toLowerCase())) throw new Error('不是支持的图片文件')
+  return resolved
 }
 
 /**
@@ -291,7 +304,7 @@ async function readTree(dir, depth = 0, maxDepth = 2) {
           path: full,
           type: 'file',
           ext,
-          openable: OPENABLE_EXT.has(ext) || isOpenableFile(entry.name),
+          openable: VIEWABLE_EXT.has(ext) || isOpenableFile(entry.name),
           mtime: 0,
         }
       })
@@ -315,7 +328,7 @@ async function walkFiles(root, limit = 4000) {
       if (entry.name.startsWith('.')) continue
       if (entry.isDirectory()) {
         if (!IGNORED_DIRS.has(entry.name)) stack.push(path.join(dir, entry.name))
-      } else if (entry.isFile() && (OPENABLE_EXT.has(path.extname(entry.name).toLowerCase()) || isOpenableFile(entry.name))) {
+      } else if (entry.isFile() && (VIEWABLE_EXT.has(path.extname(entry.name).toLowerCase()) || isOpenableFile(entry.name))) {
         out.push(path.join(dir, entry.name))
       }
     }
@@ -654,8 +667,9 @@ function registerIpc() {
       title: '打开文件',
       properties: ['openFile', 'multiSelections'],
       filters: [
-        { name: '支持的文件', extensions: [...OPENABLE_EXT].map((ext) => ext.slice(1)) },
+        { name: '支持的文件', extensions: [...VIEWABLE_EXT].map((ext) => ext.slice(1)) },
         { name: 'Markdown', extensions: ['md', 'markdown', 'mdx', 'mdown', 'mkd', 'txt'] },
+        { name: '图片', extensions: [...IMAGE_EXT].map((ext) => ext.slice(1)) },
         { name: '所有文件', extensions: ['*'] },
       ],
     })
@@ -689,11 +703,25 @@ function registerIpc() {
 
   ipcMain.handle('fs:readFile', async (_e, file) => {
     const target = guardPath(file)
+    // 图片不按 UTF-8 读成文本：交给渲染层用 file:// 直接展示，只回 stat
+    if (IMAGE_EXT.has(path.extname(target).toLowerCase())) {
+      const stat = await fsp.stat(target)
+      if (!stat.isFile()) throw new Error('文件不存在')
+      return { path: target, content: '', mtime: stat.mtimeMs, image: true }
+    }
     const [content, stat] = await Promise.all([
       fsp.readFile(target, 'utf8'),
       fsp.stat(target),
     ])
     return { path: target, content, mtime: stat.mtimeMs }
+  })
+
+  /** 图片查看器用：确认文件存在、是图片，并带回大小/修改时间 */
+  ipcMain.handle('fs:imageInfo', async (_e, file) => {
+    const target = guardImagePath(file)
+    const stat = await fsp.stat(target)
+    if (!stat.isFile()) throw new Error('文件不存在')
+    return { path: target, size: stat.size, mtime: stat.mtimeMs }
   })
 
   ipcMain.handle('fs:writeFile', async (_e, file, content) => {

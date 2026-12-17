@@ -168,7 +168,7 @@
   background: color-mix(in srgb, var(--code-bg) 92%, var(--surface-2));
   border: 1px solid color-mix(in srgb, var(--code-border) 80%, transparent);
   color: var(--text);
-  padding: 0.1em 0.36em;
+  padding: 0.1em 0.16em;
   border-radius: 5px;
   line-height: 1.5;
 }
@@ -2334,6 +2334,13 @@ html.weft-table-drag .milkdown .ProseMirror code::selection {
   background: transparent;
 }
 
+/* 行内代码 / 行内公式的左右留白本身调小，选中态不再改 padding，避免松手后布局跳动 */
+.editor-page .milkdown .ProseMirror span[data-type='math_inline'],
+.milkdown .ProseMirror span[data-type='math_inline'] {
+  padding-left: 2px;
+  padding-right: 2px;
+}
+
 .editor-page .milkdown .ProseMirror .milkdown-code-block .cm-content ::selection {
   background: transparent !important;
   color: inherit;
@@ -2480,7 +2487,7 @@ html.weft-table-drag .milkdown .ProseMirror code::selection {
   display: inline;
   line-height: inherit;
   font-size: 0.86em;
-  padding: 0.1em 0.36em;
+  padding: 0.1em 0.16em;
   color: var(--text);
   background: color-mix(in srgb, var(--code-bg) 92%, var(--surface-2));
   border-color: color-mix(in srgb, var(--code-border) 80%, transparent);
@@ -2787,6 +2794,64 @@ html.weft-pm-drag-select .milkdown-code-block .tools {
   margin: 0 3px;
 }
 
+/* 选区浮动格式条（替代 Crepe Toolbar）：位置由真实 DOM 选区计算 */
+.weft-selbar {
+  position: fixed;
+  z-index: 110;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  box-sizing: border-box;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--panel-2) 96%, transparent);
+  box-shadow: var(--shadow-2);
+  backdrop-filter: blur(18px);
+}
+
+.weft-selbar__btn {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+  transition:
+    background var(--fast),
+    color var(--fast);
+}
+
+.weft-selbar__btn:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.weft-selbar__btn.is-on {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.weft-selbar__btn .emd__svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+  fill: currentColor;
+}
+
+.weft-selbar__divider {
+  flex: none;
+  width: 1px;
+  height: 12px;
+  margin: 0 3px;
+  background: var(--border);
+}
+
 /* ---------- 代码块语言选择器：锚在 .tools 下 absolute，勿用 fixed（编辑器 container 会错位） ---------- */
 .milkdown .ProseMirror .milkdown-code-block > .tools {
   overflow: visible;
@@ -2868,7 +2933,7 @@ html.weft-pm-drag-select .milkdown-code-block .tools {
   background: color-mix(in srgb, var(--code-bg) 92%, var(--surface-2));
   border: 1px solid color-mix(in srgb, var(--code-border) 80%, transparent);
   border-radius: 5px;
-  padding: 0.1em 0.36em;
+  padding: 0.1em 0.16em;
   font-family: var(--font-mono);
 }
 

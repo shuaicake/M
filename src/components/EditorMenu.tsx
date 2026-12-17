@@ -1,4 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
+import {
+  Fragment,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from 'react'
 
 export type EditorAction =
   | 'cut'
@@ -274,6 +281,103 @@ function ListRow({
       <span className="emd__row-label">{item.label}</span>
       {item.hint ? <span className="emd__row-hint">{item.hint}</span> : null}
     </button>
+  )
+}
+
+export interface SelectionAnchor {
+  left: number
+  top: number
+  right: number
+  bottom: number
+}
+
+const SELECTION_ACTION_GROUPS: Array<
+  Array<{ action: EditorAction; icon: IconName; label: string; hint?: string }>
+> = [
+  [
+    { action: 'bold', icon: 'bold', label: '加粗', hint: 'Ctrl+B' },
+    { action: 'italic', icon: 'italic', label: '斜体', hint: 'Ctrl+I' },
+    { action: 'strike', icon: 'strike', label: '删除线' },
+  ],
+  [
+    { action: 'code', icon: 'code', label: '行内代码' },
+    { action: 'math-inline', icon: 'math', label: '行内公式' },
+    { action: 'link', icon: 'link', label: '链接' },
+  ],
+]
+
+/** 随选中文本出现的浮动格式条：位置由真实 DOM Range 决定，动作复用右键菜单统一选区逻辑 */
+export function SelectionToolbar({
+  anchor,
+  active = [],
+  onAction,
+}: {
+  anchor: SelectionAnchor
+  active?: EditorAction[]
+  onAction: (action: EditorAction) => void
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [pos, setPos] = useState({ left: anchor.left, top: anchor.bottom + 8 })
+  const on = new Set(active)
+
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const w = el.offsetWidth || 170
+    const h = el.offsetHeight || 28
+    const scroller = el.closest('.editor-scroll')?.getBoundingClientRect()
+    const bounds = scroller
+      ? {
+          left: scroller.left + 8,
+          right: scroller.right - 8,
+          top: scroller.top + 6,
+          bottom: scroller.bottom - 6,
+        }
+      : {
+          left: 8,
+          right: window.innerWidth - 8,
+          top: 8,
+          bottom: window.innerHeight - 8,
+        }
+    const clamp = (v: number, min: number, max: number) => Math.min(Math.max(v, min), Math.max(min, max))
+    // 选区矩形由字形行盒/行内背景算出，带亚像素误差；取整后再比较，避免格式条随选区重算上下微跳
+    const left = Math.round(clamp((anchor.left + anchor.right) / 2 - w / 2, bounds.left, bounds.right - w))
+    let top = Math.round(anchor.bottom + 8)
+    if (top + h > bounds.bottom) {
+      const above = Math.round(anchor.top - 8 - h)
+      top = above >= bounds.top ? above : Math.round(clamp(bounds.bottom - h, bounds.top, Math.max(bounds.top, bounds.bottom - h)))
+    }
+    setPos((prev) => (prev.left === left && prev.top === top ? prev : { left, top }))
+  }, [anchor.left, anchor.top, anchor.right, anchor.bottom])
+
+  return (
+    <div
+      ref={ref}
+      className="weft-selbar"
+      style={{ left: pos.left, top: pos.top }}
+      role="toolbar"
+      aria-label="文本格式"
+      onMouseDown={(event) => event.preventDefault()}
+      onContextMenu={(event) => event.preventDefault()}
+    >
+      {SELECTION_ACTION_GROUPS.map((group, groupIndex) => (
+        <Fragment key={groupIndex}>
+          {groupIndex > 0 ? <span className="weft-selbar__divider" /> : null}
+          {group.map((item) => (
+            <button
+              key={item.action}
+              type="button"
+              className={`weft-selbar__btn ${on.has(item.action) ? 'is-on' : ''}`}
+              title={`${item.label}${item.hint ? ` (${item.hint})` : ''}`}
+              aria-label={item.label}
+              onClick={() => onAction(item.action)}
+            >
+              <EmdIcon name={item.icon} />
+            </button>
+          ))}
+        </Fragment>
+      ))}
+    </div>
   )
 }
 

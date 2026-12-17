@@ -76,7 +76,7 @@ export interface CaptureHistoryItem {
   thumb: string
 }
 
-export type DocKind = 'markdown' | 'code'
+export type DocKind = 'markdown' | 'code' | 'image'
 
 /** 查找条的共享开关（区分大小写 / 全词 / 正则），Markdown 与代码共用并持久化 */
 export interface FindToggles {
@@ -99,7 +99,7 @@ export interface DocTab {
   name: string
   /** 文档正文：Markdown 文档是 md 源，代码文档是源码 */
   content: string
-  /** markdown 走 Milkdown，code 走 CodeMirror 代码模式 */
+  /** markdown 走 Milkdown，code 走 CodeMirror 代码模式，image 走只读图片查看器 */
   kind: DocKind
   /** 标签所属编辑器窗格 */
   group: PaneId
@@ -182,7 +182,8 @@ export interface WeftBridge {
   }
   fs: {
     readTree: (root: string, maxDepth?: number, remember?: boolean) => Promise<FileNode>
-    readFile: (file: string) => Promise<{ path: string; content: string; mtime: number }>
+    readFile: (file: string) => Promise<{ path: string; content: string; mtime: number; image?: boolean }>
+    imageInfo: (file: string) => Promise<{ path: string; size: number; mtime: number }>
     writeFile: (file: string, content: string) => Promise<{ path: string; mtime: number }>
     createFile: (file: string, content?: string) => Promise<string>
     createFolder: (dir: string) => Promise<string>

@@ -67,6 +67,9 @@ const weftCodeBlockSelectAll = Prec.highest(
         const prose = length > 0 && main.from === 0 && main.to === length ? getWeftProseView() : null
         if (prose) {
           prose.dispatch(prose.state.tr.setSelection(new AllSelection(prose.state.doc)))
+          // PM 只在自己持有焦点时才把选区写到 DOM。不把焦点交回正文的话，
+          // 全选只停在模型里：画面仍只高亮代码块，Ctrl+C 也还是只复制代码块。
+          prose.focus()
           return true
         }
         view.dispatch({

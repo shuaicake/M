@@ -37,6 +37,9 @@ const SourceEditor = lazy(() =>
 const CodeFileEditor = lazy(() =>
   import('./components/CodeFileEditor').then((mod) => ({ default: mod.CodeFileEditor }))
 )
+const ImageViewer = lazy(() =>
+  import('./components/ImageViewer').then((mod) => ({ default: mod.ImageViewer }))
+)
 const CommandPalette = lazy(() =>
   import('./components/CommandPalette').then((mod) => ({ default: mod.CommandPalette }))
 )
@@ -60,6 +63,13 @@ const PaneEditor = memo(function PaneEditor({
     [doc.path],
   )
   const paneKey = `${pane}:${doc.path}`
+  if (doc.kind === 'image') {
+    return (
+      <Suspense fallback={<div className="editor-loading">正在打开图片…</div>}>
+        <ImageViewer key={paneKey} path={doc.path} name={doc.name} />
+      </Suspense>
+    )
+  }
   if (doc.kind === 'code') {
     return (
       <Suspense fallback={<div className="editor-loading">正在打开文件…</div>}>
@@ -126,6 +136,18 @@ function focusPaneInDirection(dir: 'left' | 'right' | 'up' | 'down') {
   if (best) state.focusPane(best.id)
 }
 
+/** 文档在当前工作区内的相对路径段；不在工作区内返回 null */
+function rootRelativeParts(docPath: string, rootPath: string): string[] | null {
+  const toSlash = (value: string) => value.replace(/\\/g, '/')
+  const root = toSlash(rootPath).replace(/\/+$/, '')
+  const doc = toSlash(docPath)
+  const rootLower = root.toLowerCase()
+  const docLower = doc.toLowerCase()
+  if (docLower === rootLower) return []
+  if (!docLower.startsWith(`${rootLower}/`)) return null
+  return doc.slice(root.length).split('/').filter(Boolean)
+}
+
 export default function App() {
   const ready = useWeft((state) => state.ready)
   const docs = useWeft((state) => state.docs)
@@ -153,13 +175,16 @@ export default function App() {
       docs.find((item) => item.path === preferred && item.group === pane) ??
       docs.filter((item) => item.group === pane).slice(-1)[0] ??
       null
-    const crumbs =
+    const relativeParts =
       doc && !doc.path.startsWith('weft://') && rootPath && !rootPath.startsWith('weft://')
-        ? doc.path
-            .slice(rootPath.length)
-            .split(/[\\/]/)
-            .filter(Boolean)
+        ? rootRelativeParts(doc.path, rootPath)
+        : null
+    const crumbs = !relativeParts
+      ? doc && !doc.path.startsWith('weft://') && rootPath && !rootPath.startsWith('weft://')
+        ? // 工作区外的游离文件：没有可截断的相对路径，直接显示完整路径层级
+          doc.path.split(/[\\/]/).filter(Boolean)
         : []
+      : relativeParts
     return (
       <div
         key={pane}
@@ -322,8 +347,17 @@ export default function App() {
           scheduleTreeRefresh()
           return
         }
-        if (file.content === doc.content) return
+        // 图片是只读查看器：内容恒为空，靠 mtime 判断是否换了文件，交给查看器换 src 重载
+        if (file.content === doc.content && file.mtime === doc.mtime) return
         scheduleTreeRefresh()
+        if (doc.kind === 'image') {
+          useWeft.setState((current) => ({
+            docs: current.docs.map((item) =>
+              item.path === doc.path ? { ...item, mtime: file.mtime, savedAt: Date.now() } : item
+            ),
+          }))
+          return
+        }
         if (doc.dirty) {
           state.showToast('文件已在外部修改，保存前请先确认', 'error')
           return
@@ -363,11 +397,11 @@ export default function App() {
       const state = useWeft.getState()
       const dir = file.replace(/[\\/][^\\/]*$/, '')
       const root = state.rootPath
-      const needsFolder = !root || !file.toLowerCase().startsWith(root.toLowerCase())
+      const hasRealFolder = !!root && !root.startsWith('weft://')
       // 打开文件不等目录扫描：大文件夹的 readTree(两层) 可能要好几百毫秒到几秒，
       // 先把文件读上屏，文件树在后台加载完再展开到该文件。
       const opening = state.openFile(file)
-      if (needsFolder) {
+      if (!hasRealFolder) {
         void state
           .loadFolder(dir)
           .then(() => useWeft.getState().syncTreeToPath(file))
@@ -424,8 +458,8 @@ export default function App() {
       }
 
       if (matchesAction(state.settings, event, 'find')) {
-        // 代码文件的查找由代码编辑器自己的查找条处理
-        if (activeDoc?.kind === 'code') return
+        // 代码文件的查找由代码编辑器自己的查找条处理；图片查看器没有文字可查
+        if (activeDoc?.kind === 'code' || activeDoc?.kind === 'image') return
         event.preventDefault()
         state.openFind(undefined, false)
         return
@@ -433,7 +467,7 @@ export default function App() {
 
       if (matchesAction(state.settings, event, 'replace')) {
         // 代码文件里替换由 CodeFileEditor 捕获；Markdown 复用查找条并展开替换行
-        if (activeDoc?.kind === 'code') return
+        if (activeDoc?.kind === 'code' || activeDoc?.kind === 'image') return
         event.preventDefault()
         state.openFind(undefined, true)
         return
@@ -712,7 +746,7 @@ export default function App() {
       <Suspense fallback={null}>
         <CommandPalette />
       </Suspense>
-      {findOpen && active && active.kind !== 'code' ? (
+      {findOpen && active && active.kind !== 'code' && active.kind !== 'image' ? (
         <Suspense fallback={null}>
           <FindBar />
         </Suspense>

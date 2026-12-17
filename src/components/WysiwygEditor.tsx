@@ -142,7 +142,7 @@ import { codeBlockConfig } from '@milkdown/kit/component/code-block'
 import { blockConfig } from '@milkdown/kit/plugin/block'
 import { installMilkdownSplitCodeBlockFix } from '../lib/milkdown-code-block-split'
 import { useWeft } from '../store'
-import { EditorMenu, type EditorAction } from './EditorMenu'
+import { EditorMenu, SelectionToolbar, type EditorAction, type SelectionAnchor } from './EditorMenu'
 import { ContextMenu } from './ContextMenu'
 import { NameDialog } from './NameDialog'
 import { getMarkdown } from '@milkdown/kit/utils'
@@ -281,6 +281,11 @@ export function WysiwygEditor({
     active: EditorAction[]
     mode?: 'doc' | 'code'
   } | null>(null)
+  const [selectionBar, setSelectionBar] = useState<{
+    anchor: SelectionAnchor
+    active: EditorAction[]
+  } | null>(null)
+  const selBarTimerRef = useRef(0)
   const [linkDialog, setLinkDialog] = useState<
     | { kind: 'prose'; ranges: { from: number; to: number }[] }
     | { kind: 'cm'; label: string; apply: (href: string) => void }
@@ -320,6 +325,154 @@ export function WysiwygEditor({
   onChangeRef.current = onChange
   onSplitScrollerReadyRef.current = onSplitScrollerReady
   onProseMirrorRootRef.current = onProseMirrorRoot
+
+  /** 选区浮动格式条：只对真实正文文本选区显示，位置和动作都以 DOM 选区为准 */
+  const computeSelectionBarNow = () => {
+    const hide = () => setSelectionBar(null)
+    const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+    if (!view?.state || !editableRef.current || !view.editable) {
+      hide()
+      return
+    }
+    if (isEditorPointerSelecting() || hasHeldDragSelection(view)) {
+      hide()
+      return
+    }
+    if (document.querySelector('.emd')) {
+      hide()
+      return
+    }
+    if (document.activeElement !== view.dom) {
+      hide()
+      return
+    }
+    const state = view.state
+    const sel = state.selection
+    if (!(sel instanceof TextSelection) || sel.empty) {
+      hide()
+      return
+    }
+    if (sel.$from.depth !== sel.$to.depth || !sel.$from.sameParent(sel.$to)) {
+      hide()
+      return
+    }
+    const parent = sel.$from.parent
+    if (!parent.isTextblock || parent.type.name === 'code_block') {
+      hide()
+      return
+    }
+    if (!state.doc.textBetween(sel.from, sel.to).length) {
+      hide()
+      return
+    }
+    const domSel = document.getSelection()
+    if (!domSel || domSel.isCollapsed || !domSel.rangeCount) {
+      hide()
+      return
+    }
+    const range = domSel.getRangeAt(0)
+    if (!view.dom.contains(range.startContainer) || !view.dom.contains(range.endContainer)) {
+      hide()
+      return
+    }
+    const elOf = (node: Node) => (node.nodeType === 1 ? (node as Element) : node.parentElement)
+    const excluded = '.milkdown-code-block, .milkdown-latex-inline-edit, .cm-editor'
+    if (elOf(range.startContainer)?.closest(excluded) || elOf(range.endContainer)?.closest(excluded)) {
+      hide()
+      return
+    }
+    try {
+      const from = view.posAtDOM(range.startContainer, range.startOffset)
+      const to = view.posAtDOM(range.endContainer, range.endOffset)
+      if (from === to) {
+        hide()
+        return
+      }
+    } catch {
+      hide()
+      return
+    }
+    const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0 || r.height > 0)
+    let left: number
+    let top: number
+    let right: number
+    let bottom: number
+    if (rects.length) {
+      left = Math.min(...rects.map((r) => r.left))
+      top = Math.min(...rects.map((r) => r.top))
+      right = Math.max(...rects.map((r) => r.right))
+      bottom = Math.max(...rects.map((r) => r.bottom))
+    } else {
+      const rect = range.getBoundingClientRect()
+      if (rect.width === 0 && rect.height === 0) {
+        hide()
+        return
+      }
+      left = rect.left
+      top = rect.top
+      right = rect.right
+      bottom = rect.bottom
+    }
+    const scRect = scrollRef.current?.getBoundingClientRect()
+    if (scRect && (bottom <= scRect.top + 2 || top >= scRect.bottom - 2)) {
+      hide()
+      return
+    }
+    const anchor: SelectionAnchor = {
+      left: Math.round(left),
+      top: Math.round(top),
+      right: Math.round(right),
+      bottom: Math.round(bottom),
+    }
+    const active = [
+      ...new Set([...activeEditorActions(state), ...activeHeldSelectionMarks(view)]),
+    ] as EditorAction[]
+    setSelectionBar((prev) => {
+      if (
+        prev &&
+        prev.anchor.left === anchor.left &&
+        prev.anchor.top === anchor.top &&
+        prev.anchor.right === anchor.right &&
+        prev.anchor.bottom === anchor.bottom &&
+        prev.active.length === active.length &&
+        prev.active.every((item, index) => item === active[index])
+      ) {
+        return prev
+      }
+      return { anchor, active }
+    })
+  }
+
+  const scheduleSelectionBar = () => {
+    if (selBarTimerRef.current) return
+    // 用 timer 而不是 rAF：窗口隐藏 / 后台节流时 rAF 不跑，松手后格式条会漏显示
+    selBarTimerRef.current = window.setTimeout(() => {
+      selBarTimerRef.current = 0
+      computeSelectionBarNow()
+    }, 0)
+  }
+
+  useEffect(() => {
+    if (!ready) return
+    const refresh = () => scheduleSelectionBar()
+    document.addEventListener('selectionchange', refresh)
+    document.addEventListener('focusin', refresh, true)
+    document.addEventListener('focusout', refresh, true)
+    window.addEventListener('resize', refresh)
+    const scroller = scrollRef.current
+    scroller?.addEventListener('scroll', refresh, { passive: true })
+    return () => {
+      document.removeEventListener('selectionchange', refresh)
+      document.removeEventListener('focusin', refresh, true)
+      document.removeEventListener('focusout', refresh, true)
+      window.removeEventListener('resize', refresh)
+      scroller?.removeEventListener('scroll', refresh)
+      if (selBarTimerRef.current) {
+        window.clearTimeout(selBarTimerRef.current)
+        selBarTimerRef.current = 0
+      }
+    }
+  }, [ready])
 
   /** 六点抓手的块操作：以块起始位置为准，改动后落回合理的光标 */
   const runBlockMenuAction = useCallback(
@@ -1073,6 +1226,7 @@ export function WysiwygEditor({
       features: {
         [Crepe.Feature.TopBar]: false,
         [Crepe.Feature.AI]: false,
+        [Crepe.Feature.Toolbar]: false,
       },
       featureConfigs: {
         [Crepe.Feature.BlockEdit]: {
@@ -1088,14 +1242,6 @@ export function WysiwygEditor({
         // virtual=false：虚拟光标插件会把原生 caret 透明掉，再按 DOM 选区 rect 自己画，
         // 行内代码 / 行内公式里 rect 取不到或被盖住，光标就整个看不见；改回原生 caret
         [Crepe.Feature.Cursor]: { color: 'var(--accent)', width: 3, virtual: false },
-        [Crepe.Feature.Toolbar]: {
-          boldLabel: '加粗',
-          italicLabel: '斜体',
-          strikethroughLabel: '删除线',
-          codeLabel: '行内代码',
-          latexLabel: '行内公式',
-          linkLabel: '链接',
-        },
         [Crepe.Feature.LinkTooltip]: {
           inputPlaceholder: '粘贴链接',
         },
@@ -1211,6 +1357,7 @@ export function WysiwygEditor({
         if (disposed || !selection) return
         const view = ctx.get(editorViewCtx)
         if (!view?.state) return
+        scheduleSelectionBar()
         if (isEditorPointerSelecting()) {
           return
         }
@@ -1658,6 +1805,7 @@ export function WysiwygEditor({
       const active = document.activeElement
       if (active instanceof HTMLElement && hostRef.current?.contains(active)) active.blur()
       setEditorMenu(null)
+      setSelectionBar(null)
       menuCmRef.current = null
       setInTable(false)
       setTableBar(null)
@@ -1775,10 +1923,12 @@ export function WysiwygEditor({
       }
       // 原生选区拿不到块内端点，右键菜单要靠这个标记才知道「有东西可复制」
       bridge.editor.copyState(hasCrossBlockDragSelection(view))
+      scheduleSelectionBar()
     }
     const runStart = () => {
       lastDragKey = ''
       lastDragDoc = null
+      setSelectionBar(null)
       const host = hostRef.current
       const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
       if (!host || !view?.state) return
@@ -2829,6 +2979,7 @@ export function WysiwygEditor({
       if (!target?.closest('.ProseMirror')) return
       event.preventDefault()
       event.stopPropagation()
+      setSelectionBar(null)
       // 代码块里的右键：只针对块内 CodeMirror，插入 / 段落结构在这里没有意义
       const cmRoot = target.closest('.milkdown-code-block .cm-editor') as HTMLElement | null
       if (cmRoot && host.contains(cmRoot)) {
@@ -4440,6 +4591,7 @@ export function WysiwygEditor({
         return
       }
       setEditorMenu(null)
+      setSelectionBar(null)
       setLinkDialog({ kind: 'prose', ranges })
       return
     }
@@ -5024,6 +5176,17 @@ export function WysiwygEditor({
               }
             }
             setLinkDialog(null)
+          }}
+        />
+      ) : null}
+      {selectionBar ? (
+        <SelectionToolbar
+          anchor={selectionBar.anchor}
+          active={selectionBar.active}
+          onAction={(action) => {
+            runEditorAction(action)
+            if (action === 'link') setSelectionBar(null)
+            else computeSelectionBarNow()
           }}
         />
       ) : null}
