@@ -14,6 +14,7 @@ import type { EditorView as ProseEditorView } from '@milkdown/kit/prose/view'
 import { codeBlockConfig } from '@milkdown/kit/component/code-block'
 import { weftCodeBlockSetup } from './cm/code-block-setup'
 import { mermaidLanguage } from './cm/mermaid-lang'
+import { markmapLanguage } from './cm/markmap-lang'
 import { codeHighlight } from './code-highlight'
 import { blockPosByIdentity } from './weft-block-handle'
 import { codeFoldKey } from './prose-code-fold'
@@ -90,7 +91,7 @@ export function loadEditorLanguages(): Promise<LanguageDescription[]> {
       load: loadShellSupport,
     })
     const rest = mod.languages.filter((lang) => lang.name !== 'Shell')
-    const languages = [mermaidLanguage, bash, ...rest]
+    const languages = [mermaidLanguage, markmapLanguage, bash, ...rest]
     rememberLanguageAliases(languages)
     return languages
   })

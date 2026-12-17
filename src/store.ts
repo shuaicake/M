@@ -356,11 +356,11 @@ function resolveTheme(mode: ThemeMode): 'dark' | 'light' {
 
 function applyTheme(theme: 'dark' | 'light') {
   document.documentElement.dataset.theme = theme
-  void import('./lib/mermaid').then((m) => m.setMermaidTheme(theme))
+  void import('./lib/visual-blocks').then((m) => m.setVisualTheme(theme))
 }
 
-function refreshMermaidLazy() {
-  void import('./lib/mermaid').then((m) => m.refreshMermaid())
+function refreshVisualBlocksLazy() {
+  void import('./lib/visual-blocks').then((m) => m.refreshVisualBlocks())
 }
 
 function baseName(path: string) {
@@ -505,7 +505,7 @@ export const useWeft = create<WeftState>((set, get) => ({
         const next = resolveTheme('system')
         applyTheme(next)
         set({ theme: next })
-        refreshMermaidLazy()
+        refreshVisualBlocksLazy()
       }
     })
   },
@@ -515,7 +515,7 @@ export const useWeft = create<WeftState>((set, get) => ({
     const theme = resolveTheme(mode)
     applyTheme(theme)
     set({ settings, theme })
-    refreshMermaidLazy()
+    refreshVisualBlocksLazy()
   },
 
   async toggleTheme() {
@@ -533,7 +533,7 @@ export const useWeft = create<WeftState>((set, get) => ({
     set({ settings })
     if (patch.theme) {
       applyTheme(resolveTheme(patch.theme))
-      refreshMermaidLazy()
+      refreshVisualBlocksLazy()
     }
   },
 

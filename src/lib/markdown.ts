@@ -172,6 +172,10 @@ md.renderer.rules.fence = (tokens, idx, options, env, self) => {
     const payload = btoa(unescape(encodeURIComponent(token.content)))
     return `<div class="weft-mermaid" data-src="${payload}"><div class="weft-mermaid-loading">正在绘制图表…</div></div>`
   }
+  if (language === 'markmap') {
+    const payload = btoa(unescape(encodeURIComponent(token.content)))
+    return `<div class="weft-markmap" data-src="${payload}"><div class="weft-mermaid-loading">正在绘制思维导图…</div></div>`
+  }
   return defaultFence(tokens, idx, options, env, self)
 }
 

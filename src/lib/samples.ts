@@ -172,6 +172,29 @@ sequenceDiagram
 
 ---
 
+## Markmap 思维导图
+
+\`\`\`markmap
+# 写作工作流
+
+## 收集
+- 阅读
+- 摘录
+  - 灵感卡片
+
+## 整理
+- 提纲
+- 结构
+
+## 成稿
+- 初稿
+- 修订
+\`\`\`
+
+Markdown 的标题和列表层级会自动变成导图分支。点击带圆点的节点可折叠 / 展开，工具条里的 **层级** 可选择显示到第几层。双击图形或点 **源码** 可以修改 \`markmap\` 源码，工具条还能查看大图、复制源码或导出 SVG；命令面板搜索 **Markmap** 可插入模板。
+
+---
+
 ## 图片
 
 ![样张占位：浅色纸面与青瓷强调色](data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%22480%22%20height%3D%22200%22%20viewBox%3D%220%200%20480%20200%22%3E%3Crect%20width%3D%22480%22%20height%3D%22200%22%20rx%3D%2214%22%20fill%3D%22%23ebe9dc%22%20stroke%3D%22%23100f0f22%22/%3E%3Ctext%20x%3D%22240%22%20y%3D%2296%22%20text-anchor%3D%22middle%22%20font-family%3D%22Georgia%2C%20serif%22%20font-size%3D%2242%22%20fill%3D%22%2324837b%22%3EM%3C/text%3E%3Ctext%20x%3D%22240%22%20y%3D%22142%22%20text-anchor%3D%22middle%22%20font-family%3D%22Segoe%20UI%2C%20sans-serif%22%20font-size%3D%2213%22%20fill%3D%22%234b4a46%22%3E%E5%9B%BE%E7%89%87%E5%9D%97%20%C2%B7%20%E6%8B%96%E5%85%A5%E6%88%96%E7%B2%98%E8%B4%B4%3C/text%3E%3C/svg%3E)

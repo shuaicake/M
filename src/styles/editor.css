@@ -1214,14 +1214,14 @@
 
 /* ---------- mermaid / 块级公式：同一套预览壳、工具条与双击切编辑 ---------- */
 
-.milkdown .milkdown-code-block:has(.weft-mermaid, .weft-formula) {
+.milkdown .milkdown-code-block:has(.weft-mermaid, .weft-markmap, .weft-formula) {
   padding: 32px 12px 12px;
   overflow: visible;
 }
 
 /* 默认可视块只展示渲染结果，源码区用 dataset 显式打开后才占版面（勿只靠 :has，LaTeX 插件可能尚未挂上 weft-formula） */
 .milkdown
-  .milkdown-code-block:is(:has(.weft-mermaid, .weft-formula), [data-weft-visual-block='1']):not(
+  .milkdown-code-block:is(:has(.weft-mermaid, .weft-markmap, .weft-formula), [data-weft-visual-block='1']):not(
     [data-weft-visual-user-edit='1']
   )
   .codemirror-host {
@@ -1235,7 +1235,7 @@
 }
 
 .milkdown
-  .milkdown-code-block:is(:has(.weft-mermaid, .weft-formula), [data-weft-visual-block='1']):not(
+  .milkdown-code-block:is(:has(.weft-mermaid, .weft-markmap, .weft-formula), [data-weft-visual-block='1']):not(
     [data-weft-visual-user-edit='1']
   )
   .preview-panel
@@ -1243,12 +1243,12 @@
   display: none;
 }
 
-.milkdown .milkdown-code-block:is(:has(.weft-mermaid, .weft-formula), [data-weft-visual-block='1'])[data-weft-visual-user-edit='1'] {
+.milkdown .milkdown-code-block:is(:has(.weft-mermaid, .weft-markmap, .weft-formula), [data-weft-visual-block='1'])[data-weft-visual-user-edit='1'] {
   padding-bottom: 12px;
 }
 
 .milkdown
-  .milkdown-code-block:is(:has(.weft-mermaid, .weft-formula), [data-weft-visual-block='1'])[data-weft-visual-user-edit='1']
+  .milkdown-code-block:is(:has(.weft-mermaid, .weft-markmap, .weft-formula), [data-weft-visual-block='1'])[data-weft-visual-user-edit='1']
   .codemirror-host {
   display: block !important;
   height: auto !important;
@@ -1261,19 +1261,19 @@
 }
 
 /* 语言名一直在最右；源码 / 大图 / SVG / 复制平时让位，悬停或正在改源码时出现在语言左边 */
-.milkdown .milkdown-code-block:has(.weft-mermaid, .weft-formula) .tools {
+.milkdown .milkdown-code-block:has(.weft-mermaid, .weft-markmap, .weft-formula) .tools {
   opacity: 1;
   pointer-events: auto;
 }
 
-.milkdown .milkdown-code-block:has(.weft-mermaid, .weft-formula) .weft-mermaid__bar {
+.milkdown .milkdown-code-block:has(.weft-mermaid, .weft-markmap, .weft-formula) .weft-mermaid__bar {
   opacity: 0;
   pointer-events: none;
   transition: opacity 120ms ease;
 }
 
 /* 与语言名同一套显隐逻辑：hover / 焦点在内 / 选中 / 编辑器聚焦 / 语言面板展开 / 正在改源码 */
-.milkdown .milkdown-code-block:has(.weft-mermaid, .weft-formula):is(
+.milkdown .milkdown-code-block:has(.weft-mermaid, .weft-markmap, .weft-formula):is(
     :hover,
     :focus-within,
     .selected,
@@ -1286,7 +1286,7 @@
   pointer-events: auto;
 }
 
-.milkdown .milkdown-code-block:has(.weft-mermaid, .weft-formula) .tools .tools-button-group,
+.milkdown .milkdown-code-block:has(.weft-mermaid, .weft-markmap, .weft-formula) .tools .tools-button-group,
 .milkdown .milkdown-code-block .preview-label {
   display: none;
 }
@@ -1303,7 +1303,7 @@
 }
 
 /* 「源码 / 大图 / SVG / 复制」和语言选择排在同一行，不再自成一块浮层 */
-.milkdown .milkdown-code-block:has(.weft-mermaid, .weft-formula) .weft-mermaid__bar {
+.milkdown .milkdown-code-block:has(.weft-mermaid, .weft-markmap, .weft-formula) .weft-mermaid__bar {
   position: static;
   top: auto;
   right: auto;
@@ -1319,7 +1319,7 @@
   box-shadow: none;
 }
 
-.milkdown .milkdown-code-block:has(.weft-mermaid, .weft-formula) .weft-mermaid__bar button {
+.milkdown .milkdown-code-block:has(.weft-mermaid, .weft-markmap, .weft-formula) .weft-mermaid__bar button {
   border-radius: 4px;
   font-size: 11px;
   letter-spacing: 0.02em;
@@ -1329,13 +1329,13 @@
   opacity: 1;
 }
 
-.milkdown .milkdown-code-block:has(.weft-mermaid, .weft-formula) .weft-mermaid__bar button:hover {
+.milkdown .milkdown-code-block:has(.weft-mermaid, .weft-markmap, .weft-formula) .weft-mermaid__bar button:hover {
   color: var(--accent);
   background: var(--accent-soft);
 }
 
 /* 图本体：透明，交给外层面板当底 */
-.milkdown .milkdown-code-block :is(.weft-mermaid, .weft-formula) {
+.milkdown .milkdown-code-block :is(.weft-mermaid, .weft-markmap, .weft-formula) {
   display: block;
   width: 100%;
   max-width: 100%;
@@ -1354,13 +1354,13 @@
   margin: 0;
 }
 
-.milkdown .milkdown-code-block:has(.weft-mermaid, .weft-formula) .preview-panel {
+.milkdown .milkdown-code-block:has(.weft-mermaid, .weft-markmap, .weft-formula) .preview-panel {
   margin: 0;
   padding: 0;
   overflow: visible;
 }
 
-.milkdown .milkdown-code-block:has(.weft-mermaid, .weft-formula) .preview {
+.milkdown .milkdown-code-block:has(.weft-mermaid, .weft-markmap, .weft-formula) .preview {
   display: block;
   width: 100%;
   text-align: center;
@@ -1369,14 +1369,14 @@
   max-height: none;
 }
 
-.milkdown .milkdown-code-block:has(.weft-mermaid, .weft-formula) .codemirror-host:not(.hidden) {
+.milkdown .milkdown-code-block:has(.weft-mermaid, .weft-markmap, .weft-formula) .codemirror-host:not(.hidden) {
   display: block;
   margin: 0 0 8px;
 }
 
 /* 语法错误：只包住标题、原文和按钮，不留上下空白，也不居中 */
-.milkdown .milkdown-code-block:has(.weft-mermaid[data-state='error'], .weft-formula[data-state='error']) .preview-panel,
-.milkdown .milkdown-code-block:has(.weft-mermaid[data-state='error'], .weft-formula[data-state='error']) .preview {
+.milkdown .milkdown-code-block:has(.weft-mermaid[data-state='error'], .weft-markmap[data-state='error'], .weft-formula[data-state='error']) .preview-panel,
+.milkdown .milkdown-code-block:has(.weft-mermaid[data-state='error'], .weft-markmap[data-state='error'], .weft-formula[data-state='error']) .preview {
   display: block;
   align-items: flex-start;
   justify-content: flex-start;
@@ -1386,8 +1386,8 @@
   padding: 0;
 }
 
-.milkdown .milkdown-code-block:has(.weft-mermaid[data-state='error'], .weft-formula[data-state='error'])
-  :is(.weft-mermaid, .weft-formula) {
+.milkdown .milkdown-code-block:has(.weft-mermaid[data-state='error'], .weft-markmap[data-state='error'], .weft-formula[data-state='error'])
+  :is(.weft-mermaid, .weft-markmap, .weft-formula) {
   display: block;
   min-height: 0;
   height: auto;
@@ -1396,7 +1396,7 @@
   text-align: left;
 }
 
-.milkdown .milkdown-code-block:has(.weft-mermaid[data-state='error'], .weft-formula[data-state='error'])
+.milkdown .milkdown-code-block:has(.weft-mermaid[data-state='error'], .weft-markmap[data-state='error'], .weft-formula[data-state='error'])
   .codemirror-host:not(.hidden) {
   margin: 0 0 4px;
 }
@@ -1416,14 +1416,14 @@
   margin: 4px 2px 6px !important;
 }
 
-.milkdown .milkdown-code-block[data-weft-visual-error='1'] :is(.weft-mermaid, .weft-formula) {
+.milkdown .milkdown-code-block[data-weft-visual-error='1'] :is(.weft-mermaid, .weft-markmap, .weft-formula) {
   min-height: 0 !important;
   margin: 0 !important;
   padding: 0 !important;
   white-space: normal !important;
 }
 
-.milkdown .milkdown-code-block :is(.weft-mermaid, .weft-formula)[data-state='error'],
+.milkdown .milkdown-code-block :is(.weft-mermaid, .weft-markmap, .weft-formula)[data-state='error'],
 .milkdown .milkdown-code-block .weft-mermaid__error {
   white-space: normal !important;
 }
@@ -1441,7 +1441,7 @@
 }
 
 /* 编辑态下的 mermaid 代码块 */
-.milkdown .milkdown-code-block:has(.weft-mermaid, .weft-formula) .cm-editor {
+.milkdown .milkdown-code-block:has(.weft-mermaid, .weft-markmap, .weft-formula) .cm-editor {
   font-size: 12.8px;
 }
 
@@ -1872,11 +1872,11 @@
 }
 
 /* 图表预览态下隐藏代码占位，避免与图形重复 */
-.milkdown .milkdown-code-block:has(.weft-mermaid, .weft-formula) .milkdown-code-block-placeholder {
+.milkdown .milkdown-code-block:has(.weft-mermaid, .weft-markmap, .weft-formula) .milkdown-code-block-placeholder {
   display: none;
 }
 
-.milkdown .milkdown-code-block:has(.weft-mermaid, .weft-formula) .codemirror-host:not(.hidden) .cm-editor {
+.milkdown .milkdown-code-block:has(.weft-mermaid, .weft-markmap, .weft-formula) .codemirror-host:not(.hidden) .cm-editor {
   margin-bottom: 10px;
 }
 
@@ -2671,7 +2671,7 @@ html.weft-pm-drag-select .milkdown-code-block .tools {
 }
 
 /* 预览模式：让拖选落到 ProseMirror，而不是被静态预览层截断 */
-.milkdown .milkdown-code-block:has(.codemirror-host.hidden):not(:has(.weft-mermaid, .weft-formula)) .preview-panel {
+.milkdown .milkdown-code-block:has(.codemirror-host.hidden):not(:has(.weft-mermaid, .weft-markmap, .weft-formula)) .preview-panel {
   pointer-events: none;
 }
 
@@ -2791,23 +2791,23 @@ html.weft-pm-drag-select .milkdown-code-block .tools {
   overflow-x: auto;
 }
 
-.milkdown .milkdown-code-block:has(.codemirror-host.hidden):not(:has(.weft-mermaid, .weft-formula)) .preview-panel .preview {
+.milkdown .milkdown-code-block:has(.codemirror-host.hidden):not(:has(.weft-mermaid, .weft-markmap, .weft-formula)) .preview-panel .preview {
   display: block;
   width: 100%;
 }
 
 /* 点「编辑」后只保留 CodeMirror，别把下方静态预览再叠一遍（Mermaid 仍保留下方图） */
-.milkdown .milkdown-code-block:not(:has(.weft-mermaid, .weft-formula)) .codemirror-host:not(.hidden) ~ .preview-panel {
+.milkdown .milkdown-code-block:not(:has(.weft-mermaid, .weft-markmap, .weft-formula)) .codemirror-host:not(.hidden) ~ .preview-panel {
   display: none !important;
 }
 
-.milkdown .milkdown-code-block:not(:has(.weft-mermaid, .weft-formula)) .codemirror-host:not(.hidden) {
+.milkdown .milkdown-code-block:not(:has(.weft-mermaid, .weft-markmap, .weft-formula)) .codemirror-host:not(.hidden) {
   margin: 0;
   width: 100%;
 }
 
-.milkdown .milkdown-code-block:not(:has(.weft-mermaid, .weft-formula)) .codemirror-host:not(.hidden) .cm-editor,
-.milkdown .milkdown-code-block:not(:has(.weft-mermaid, .weft-formula)) .codemirror-host:not(.hidden) .cm-scroller {
+.milkdown .milkdown-code-block:not(:has(.weft-mermaid, .weft-markmap, .weft-formula)) .codemirror-host:not(.hidden) .cm-editor,
+.milkdown .milkdown-code-block:not(:has(.weft-mermaid, .weft-markmap, .weft-formula)) .codemirror-host:not(.hidden) .cm-scroller {
   text-align: left;
 }
 
@@ -3123,6 +3123,7 @@ html.weft-pm-drag-select .milkdown-code-block .tools {
 .milkdown-code-block.weft-code-collapsed .codemirror-host,
 .milkdown-code-block.weft-code-collapsed .preview-panel,
 .milkdown-code-block.weft-code-collapsed .weft-mermaid,
+.milkdown-code-block.weft-code-collapsed .weft-markmap,
 .milkdown-code-block.weft-code-collapsed .weft-formula {
   display: none !important;
 }

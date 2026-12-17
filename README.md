@@ -1,6 +1,6 @@
 # M
 
-写作、流程图和截图放在一起的 Windows 桌面工具。用 Markdown 写文档，在正文里画 Mermaid 图，需要配图时直接截图、标注、贴到文档上。
+写作、流程图和截图放在一起的 Windows 桌面工具。用 Markdown 写文档，在正文里画 Mermaid 图或 Markmap 思维导图，需要配图时直接截图、标注、贴到文档上。
 
 当前版本 `0.1.0`。项目采用 [MIT](LICENSE) 许可证。
 
@@ -19,6 +19,8 @@
 **图表**
 
 正文里的 Mermaid 代码块会直接渲染。可以插入流程图、时序图、状态机、类图、甘特图、饼图和思维导图。数学公式使用 KaTeX。
+
+`markmap` 代码块会把 Markdown 标题和列表画成可导出 SVG 的思维导图。点击带圆点的节点可折叠 / 展开，工具条里的「层级」可选择显示到第几层；编辑时双击图形或点工具条上的「源码」即可修改 Markdown，命令面板里也能搜索「Markmap」插入模板。
 
 **截图**
 
@@ -222,6 +224,7 @@ M/
 | `bridge.ts` | 前端调用主进程的接口。 |
 | `markdown.ts` | Markdown 渲染，含公式和代码高亮。 |
 | `mermaid.ts` | 渲染和刷新 Mermaid 图。 |
+| `markmap.ts` | 离线渲染 Markmap 思维导图并导出独立 SVG。 |
 | `diagrams.ts` | 流程图、时序图等插入模板。 |
 | `text.ts` | 标题提取、字数统计和文本编解码。 |
 | `export.ts` | 导出 PDF、HTML、Word 前的页面整理。 |

@@ -122,14 +122,14 @@ import { WeftInlineMathTooltip } from '../lib/inline-math-tooltip'
 import { createWeftSelectionSpanPlugin } from '../lib/prose-selection-span'
 import { DIAGRAM_PRESETS } from '../lib/diagrams'
 import {
-  refreshMermaid,
-  requestMermaidScan,
+  refreshVisualBlocks,
+  requestVisualScan,
   initialVisualPreviewShell,
-  holdMermaidScanDuring,
+  holdVisualScanDuring,
   touchSplitPaneVisualShells,
   isWeftVisualCodeBlock,
   toggleVisualBlockSourceEdit,
-} from '../lib/mermaid'
+} from '../lib/visual-blocks'
 import { immutableMarkdownFingerprint } from '../lib/markdown-patch'
 import { registerProseView, unregisterProseView } from '../lib/prose-registry'
 import { installWeftBlankClick } from '../lib/prose-blank-click'
@@ -1432,8 +1432,8 @@ export function WysiwygEditor({
       setReady(true)
       crepe.setReadonly(!editableRef.current)
       window.requestAnimationFrame(() => {
-        if (splitPaneRef.current) requestMermaidScan()
-        else refreshMermaid()
+        if (splitPaneRef.current) requestVisualScan()
+        else refreshVisualBlocks()
         syncCodeBlockLanguageLabels(host)
         syncCodeFoldButtons(host, getFoldView)
       })
@@ -1558,7 +1558,7 @@ export function WysiwygEditor({
       }
       const wrappedReplace = () => {
         if (splitPaneRef.current) {
-          holdMermaidScanDuring(() => muteSplitScrollSync(runReplace))
+          holdVisualScanDuring(() => muteSplitScrollSync(runReplace))
         } else {
           runReplace()
         }
@@ -1589,7 +1589,7 @@ export function WysiwygEditor({
             const immutableAfter = immutableMarkdownFingerprint(markdown)
             const shellHost = hostRef.current
             if (immutableBefore !== immutableAfter) {
-              requestAnimationFrame(() => requestMermaidScan())
+              requestAnimationFrame(() => requestVisualScan())
             } else {
               touchSplitPaneVisualShells(shellHost ?? document)
             }
@@ -4002,12 +4002,12 @@ export function WysiwygEditor({
         const view = crepe.editor.ctx.get(editorViewCtx)
         const { state } = view
         const node = state.schema.nodes.code_block.create(
-          { language: 'mermaid' },
+          { language: preset.language ?? 'mermaid' },
           state.schema.text(preset.code)
         )
         view.dispatch(state.tr.replaceSelectionWith(node).scrollIntoView())
         view.focus()
-        useWeft.getState().showToast(`已插入${preset.label}`)
+        useWeft.getState().showToast(`已插入${/^[A-Za-z]/.test(preset.label) ? ' ' : ''}${preset.label}`)
       } catch {
         useWeft.getState().showToast('插入图表失败，请把光标放到正文中重试', 'error')
       }
@@ -4521,12 +4521,15 @@ export function WysiwygEditor({
       insertAfterBlock(table.create(null, [makeRow(true), makeRow(false), makeRow(false)]))
       return
     }
-    if (action === 'mermaid' && schema.nodes.code_block) {
+    if ((action === 'mermaid' || action === 'markmap') && schema.nodes.code_block) {
       if (!prepareBlockAction()) return
+      const preset =
+        DIAGRAM_PRESETS.find((item) => item.id === (action === 'markmap' ? 'markmap' : 'flow')) ??
+        DIAGRAM_PRESETS[0]
       insertAfterBlock(
         schema.nodes.code_block.create(
-          { language: 'mermaid' },
-          schema.text('flowchart TD\n  A[开始] --> B[结束]')
+          { language: preset.language ?? 'mermaid' },
+          schema.text(preset.code)
         )
       )
       return

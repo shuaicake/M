@@ -1319,7 +1319,8 @@ textarea {
 
 /* ---------------- weft mermaid ---------------- */
 
-.weft-mermaid {
+.weft-mermaid,
+.weft-markmap {
   position: relative;
   display: block;
   width: 100%;
@@ -1334,7 +1335,8 @@ textarea {
   overflow-y: auto;
 }
 
-.weft-mermaid svg {
+.weft-mermaid svg,
+.weft-markmap svg {
   max-width: 100%;
   height: auto;
   display: block;
@@ -1343,15 +1345,18 @@ textarea {
 }
 
 /* 未完成 fit 前不展示 Mermaid 原生像素尺寸，避免「先巨大再缩回」 */
-.weft-mermaid[data-state='ready']:not([data-weft-fit='1']) svg {
+.weft-mermaid[data-state='ready']:not([data-weft-fit='1']) svg,
+.weft-markmap[data-state='ready']:not([data-weft-fit='1']) svg {
   visibility: hidden;
 }
 
-.weft-mermaid[data-state='ready']:not([data-weft-fit='1']) {
+.weft-mermaid[data-state='ready']:not([data-weft-fit='1']),
+.weft-markmap[data-state='ready']:not([data-weft-fit='1']) {
   min-height: 3.5rem;
 }
 
-.weft-mermaid.is-loading {
+.weft-mermaid.is-loading,
+.weft-markmap.is-loading {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1386,7 +1391,9 @@ textarea {
 }
 
 .weft-mermaid:hover .weft-mermaid__bar,
-.weft-mermaid:focus-within .weft-mermaid__bar {
+.weft-mermaid:focus-within .weft-mermaid__bar,
+.weft-markmap:hover .weft-mermaid__bar,
+.weft-markmap:focus-within .weft-mermaid__bar {
   opacity: 1;
 }
 
@@ -1403,8 +1410,54 @@ textarea {
   color: var(--accent);
 }
 
+.weft-markmap__level-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 0 2px 0 4px;
+  border-radius: 4px;
+  color: var(--text-3);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.weft-markmap__level-caption {
+  font-size: 10px;
+  opacity: 0.75;
+  pointer-events: none;
+}
+
+.weft-markmap__level {
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.4;
+  padding: 2px 1px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: background var(--fast), color var(--fast);
+}
+
+.weft-markmap__level:hover,
+.weft-markmap__level:focus-visible {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.weft-markmap__level option {
+  background: var(--panel-2);
+  color: var(--text);
+}
+
 /* 错误态：紧凑贴在源码下方，不参与居中、不占固定高度 */
-.weft-mermaid[data-state='error'] {
+.weft-mermaid[data-state='error'],
+.weft-markmap[data-state='error'] {
   display: block;
   min-height: 0;
   height: auto;
@@ -2116,7 +2169,8 @@ textarea {
     padding: 0 !important;
   }
 
-  .weft-mermaid {
+  .weft-mermaid,
+  .weft-markmap {
     border: 1px solid #e2dacb !important;
     background: #fcfaf5 !important;
     break-inside: avoid;

@@ -1,7 +1,9 @@
 import { bridge, isDesktop } from './bridge'
 import { buildExportCss } from './export-paper-css'
 import { decodePayload, renderMarkdown } from './markdown'
-import { refreshMermaid, renderMermaid, setMermaidTheme } from './mermaid'
+import { renderMermaid } from './mermaid'
+import { renderMarkmap } from './markmap'
+import { refreshVisualBlocks, setVisualTheme } from './visual-blocks'
 
 function joinPath(dir: string, relative: string) {
   const parts = `${dir}/${relative}`.split(/[\\/]/)
@@ -46,7 +48,7 @@ async function prepareFragment(markdown: string, docPath: string | null) {
   const charts = Array.from(container.querySelectorAll<HTMLElement>('.weft-mermaid'))
   if (charts.length) {
     const theme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'
-    setMermaidTheme(theme)
+    setVisualTheme(theme)
     try {
       for (const chart of charts) {
         const source = decodePayload(chart.dataset.src || '')
@@ -57,8 +59,29 @@ async function prepareFragment(markdown: string, docPath: string | null) {
         chart.replaceWith(figure)
       }
     } finally {
-      setMermaidTheme(theme)
-      refreshMermaid()
+      setVisualTheme(theme)
+      refreshVisualBlocks()
+    }
+  }
+
+  const mindmaps = Array.from(container.querySelectorAll<HTMLElement>('.weft-markmap'))
+  if (mindmaps.length) {
+    // 导出 PDF / HTML 始终是白纸，思维导图固定用浅色主题，避免深色主题下浅字印在白底上
+    const theme = 'light'
+    for (const mindmap of mindmaps) {
+      const source = decodePayload(mindmap.dataset.src || '')
+      const { svg, error } = await renderMarkmap(source, theme)
+      const figure = document.createElement('figure')
+      figure.className = 'weft-figure weft-figure--markmap'
+      if (svg) {
+        figure.innerHTML = svg
+      } else {
+        const message = document.createElement('p')
+        message.className = 'weft-export-error'
+        message.textContent = `思维导图渲染失败${error ? `：${error}` : ''}`
+        figure.append(message)
+      }
+      mindmap.replaceWith(figure)
     }
   }
 

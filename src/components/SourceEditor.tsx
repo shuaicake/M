@@ -397,7 +397,7 @@ export function SourceEditor({ path, markdown, onChange }: Props) {
       const view = viewRef.current
       if (!view) return
       const { from, to } = view.state.selection.main
-      const snippet = `\`\`\`mermaid\n${preset.code}\n\`\`\`\n`
+      const snippet = `\`\`\`${preset.language ?? 'mermaid'}\n${preset.code}\n\`\`\`\n`
       view.dispatch({
         changes: { from, to, insert: snippet },
         selection: { anchor: from + snippet.length },

@@ -2,6 +2,8 @@ interface DiagramPreset {
   id: string
   label: string
   hint: string
+  /** 代码块语言；不填按 mermaid 处理 */
+  language?: 'mermaid' | 'markmap'
   code: string
 }
 
@@ -85,6 +87,23 @@ export const DIAGRAM_PRESETS: DiagramPreset[] = [
       要点
     分支二
       要点`,
+  },
+  {
+    id: 'markmap',
+    label: 'Markmap 思维导图',
+    hint: 'Markmap',
+    language: 'markmap',
+    code: `# 主题
+
+## 分支一
+
+- 要点 A
+- 要点 B
+
+## 分支二
+
+- 要点 C
+- 要点 D`,
   },
 ]
 

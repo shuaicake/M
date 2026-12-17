@@ -278,8 +278,8 @@ export default function App() {
 
   useEffect(() => {
     let dispose: (() => void) | undefined
-    void import('./lib/mermaid').then((m) => {
-      dispose = m.createMermaidObserver()
+    void import('./lib/visual-blocks').then((m) => {
+      dispose = m.createVisualBlockObserver()
     })
     return () => dispose?.()
   }, [])
@@ -294,7 +294,7 @@ export default function App() {
 
   useEffect(() => {
     if (!ready) return
-    void import('./lib/mermaid').then((m) => m.refreshMermaid())
+    void import('./lib/visual-blocks').then((m) => m.refreshVisualBlocks())
   }, [theme, ready])
 
   useEffect(() => {

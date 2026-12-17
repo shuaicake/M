@@ -34,6 +34,7 @@ export type EditorAction =
   | 'hr'
   | 'image'
   | 'mermaid'
+  | 'markmap'
   | 'math-inline'
   | 'math-block'
 
@@ -126,6 +127,7 @@ const INSERT: ListItem[] = [
   { label: '行内公式', action: 'math-inline' },
   { label: '公式块', action: 'math-block' },
   { label: '流程图', action: 'mermaid' },
+  { label: '思维导图', action: 'markmap' },
 ]
 
 const CODE_ROWS: ListItem[] = [
@@ -359,7 +361,7 @@ export function EditorMenu({ x, y, active = [], mode = 'doc', onClose, onAction 
 
   const openSub = (id: 'clip' | 'turn' | 'insert', event: ReactMouseEvent<HTMLElement>) => {
     const rect = event.currentTarget.getBoundingClientRect()
-    const subHeight = id === 'turn' ? 332 : id === 'clip' ? 120 : 196
+    const subHeight = id === 'turn' ? 332 : id === 'clip' ? 120 : 224
     const overflow = rect.top + subHeight - (window.innerHeight - 8)
     setSubShift(overflow > 0 ? -overflow : 0)
     setSubLeft(rect.right + 212 > window.innerWidth)

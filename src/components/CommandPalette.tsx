@@ -234,7 +234,7 @@ function Palette({ mode, onClose }: { mode: 'commands' | 'quickopen' | 'recent';
       },
       ...DIAGRAM_PRESETS.map<Entry>((preset) => ({
         id: `diagram-${preset.id}`,
-        label: `插入${preset.label}`,
+        label: `插入${/^[A-Za-z]/.test(preset.label) ? ' ' : ''}${preset.label}`,
         hint: preset.hint,
         icon: 'diagram',
         group: '图表',
