@@ -65,6 +65,7 @@ import {
   activeHeldSelectionMarks,
   activeInlineRanges,
   applyLinkMarkToRanges,
+  armSelectAllCell,
   attachUnifiedCopy,
   beginDragSelectionAnchor,
   clearCrossBlockDragSelection,
@@ -1506,6 +1507,9 @@ export function WysiwygEditor({
               // 整表层级用 CellSelection：模型上是真正的表格选区，视觉由整格染色统一绘制
               dispatch(state.tr.setSelection(CellSelection.create(doc, next.cells.first, next.cells.last)))
             } else {
+              // Ctrl+A 第一级（选中整格文字）：标记一下，让 syncCellsNow 按整格染色；
+              // 不带这个标记的普通 TextSelection（如双击选词）即使恰好覆盖整格文字也不会整格染色。
+              armSelectAllCell(next.from, next.to)
               dispatch(state.tr.setSelection(TextSelection.create(doc, next.from, next.to)))
             }
             if (!atEnd) hintSelectAllNext()

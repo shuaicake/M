@@ -3728,7 +3728,7 @@ body {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  width: 392px;
+  width: 560px;
   max-width: calc(100% - 24px);
   padding: 8px;
   border: 1px solid color-mix(in srgb, var(--text) 9%, transparent);
@@ -3783,7 +3783,7 @@ body {
 
 .code-find__field input {
   flex: 1;
-  min-width: 0;
+  min-width: 120px;
   height: 100%;
   border: none;
   outline: none;
@@ -4602,7 +4602,7 @@ body.is-tab-dragging * {
 .code-find.findpanel-global {
   position: fixed;
   z-index: 90;
-  max-width: min(392px, calc(100vw - 64px));
+  max-width: min(560px, calc(100vw - 64px));
 }
 
 /* 查找打开时隐藏 CodeMirror 当前行高亮，避免整行看起来被选中 */

@@ -2414,6 +2414,15 @@ html.weft-table-drag .milkdown .ProseMirror code::selection {
   flex: 1;
 }
 
+/* 有序 / 无序列表的序号（label-wrapper 内）：序号本身不参与选区染色，和飞书一致——
+   选区只染正文，序号保持原色，否则序号会变成独立色块、与正文之间被 flex gap 拉出断缝。 */
+.milkdown .milkdown-list-item-block .label-wrapper::selection,
+.milkdown .milkdown-list-item-block .label-wrapper .label::selection,
+.milkdown .milkdown-list-item-block .label-wrapper :is(.checked, .unchecked)::selection {
+  background: transparent;
+  color: inherit;
+}
+
 .editor-page .milkdown .milkdown-list-item-block li .label-wrapper:not(:has(.checked)):not(:has(.unchecked)) {
   width: 1.35em;
   height: auto;

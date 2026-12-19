@@ -160,7 +160,9 @@ export function weftCodeBlockSetup(theme: Extension): Extension[] {
       ...closeBracketsKeymap,
       ...completionKeymap,
       ...defaultKeymap,
-      ...searchKeymap,
+      // searchKeymap 里的 Mod-f（打开 CM 自带搜索面板）要去掉：光标在代码块里按 Ctrl+F 时，
+      // 应该统一走外层文档查找条（FindBar），不然会和 CM 自己的搜索面板同时弹出来。
+      ...searchKeymap.filter((binding) => binding.key !== 'Mod-f'),
       indentWithTab,
     ]),
     theme,

@@ -1990,10 +1990,39 @@ function ensureCmDragAnchor(view: ProseView, host: HTMLElement) {
 }
 
 /**
- * 代码块内起手 → 拖到正文：算出「块外侧 → 指针」的正文范围并铺原生选区。
+ * 拖选起点落在「冷代码块」（未聚焦、CM 是 contenteditable=false）里的原生文字选区。
  *
- * 模型只覆盖正文那半，块本身由 `.weft-range-sel` 整块染色。
+ * 冷块在 pointerdown 时被 selection-guard 归为「正文起手」（pmCrossBlockDrag），
+ * 于是整块被当成跨块选区染成 `.weft-range-sel`——哪怕指针始终在这个块里、只是拖选
+ * 块内几行文字。这里在整块被纳入前拦掉：起点和指针都在同一个冷块里 = 块内字符级
+ * 选区，不整块染色。
  */
+function dragStaysInsideColdCodeBlock(
+  view: ProseView,
+  host: HTMLElement,
+  from: number,
+  to: number
+): boolean {
+  const lo = Math.min(from, to)
+  const hi = Math.max(from, to)
+  const codeStart = enclosingCodeBlockStart(view.state.doc, lo)
+  if (codeStart == null) return false
+  const blockNode = view.state.doc.nodeAt(codeStart)
+  const codeEnd = codeStart + (blockNode?.nodeSize ?? 0)
+  if (hi <= codeStart || lo >= codeEnd) return false
+  const ptr = getEditorSelectPointer()
+  if (!ptr) return false
+  const hit = document.elementFromPoint(ptr.x, ptr.y)
+  const hitBlock = hit instanceof Element ? hit.closest('.milkdown-code-block') : null
+  if (!(hitBlock instanceof HTMLElement) || !host.contains(hitBlock)) return false
+  // 起手块 = 锚点所在的那个代码块 DOM
+  const origin = dragAnchorBlock ?? cmOriginBlock
+  if (!origin || hitBlock !== origin) return false
+  // 冷块（CM 不可编辑）才是「原生文字拖选」形态；热块内拖选本就走 CM 选区
+  const content = origin.querySelector('.cm-content')
+  return !!content && content.getAttribute('contenteditable') === 'false'
+}
+
 export function refreshCrossBlockSelectionHead(view: ProseView, host: HTMLElement) {
   const ptr = getEditorSelectPointer()
   if (!ptr) return crossTrace('head:no-ptr')
@@ -2028,6 +2057,11 @@ export function refreshCrossBlockSelectionHead(view: ProseView, host: HTMLElemen
       // 指针还在起手那个代码块里：块内本身就是原生文字选区，不整块染色、不重画
       if (hitOrigin && rawHead > codeStart && rawHead < blockTo) {
         crossTrace('code:in-origin', { y: Math.round(ptr.y) })
+        return
+      }
+      // 冷代码块内起手 → 始终没离开这个块：纯块内拖选，交给 CM / 原生选区，不整块染色
+      if (blockEl && hitOrigin) {
+        crossTrace('code:cold-in-origin')
         return
       }
       if (rawHead >= codeStart && rawHead <= blockTo) {
@@ -2176,7 +2210,7 @@ export function finalizeProseCrossBlockSelection(view: ProseView, host: HTMLElem
   }
 
   const anchor = wasCm ? cmAnchorDoc : dragAnchorDoc
-  const originBlock = wasCm ? cmOriginBlock : null
+  const originBlock = wasCm ? cmOriginBlock : dragAnchorBlock
   const head = ptr ? docPosAtPointer(view, host, ptr) : null
   dragAnchorDoc = null
   dragAnchorBlock = null
@@ -2188,6 +2222,13 @@ export function finalizeProseCrossBlockSelection(view: ProseView, host: HTMLElem
     crossDragSelection = null
     cellDragSelection = null
     clearCellTintStyle()
+    /**
+     * 松手后必须继续冻结：一解冻，PM 的 DOMObserver 会把这层「冷块内的原生选区」读回模型
+     * （块内是 contenteditable=false 的节点视图，posAtDOM 只能折到块起点），再 selectionToDOM
+     * 写回 DOM —— 屏幕上的选区当场消失（实测松手后 getSelection().toString() 变 0）。
+     * 保持冻结，选区留在 DOM 里，复制 / 下一次点击时 beginDragSelectionAnchor 会再解冻。
+     */
+    holdSelectionAfterDrag = true
     syncCodeBlocksInSelection(view, host)
     return
   }
@@ -2388,6 +2429,16 @@ function wholeCellTextSelection(view: ProseView): { from: number; to: number } |
   return null
 }
 
+/**
+ * 标记「这个 TextSelection 是 Ctrl+A 第一级（选中整格文字）产生的」。
+ * 只有带这个标记的整格文字选区才按整格染色——否则双击选词（选中的词恰好等于整格文字）
+ * 也会被当成整格选中、染色铺满整个单元格。
+ */
+let selectAllCellPending: { from: number; to: number } | null = null
+export function armSelectAllCell(from: number, to: number) {
+  selectAllCellPending = { from, to }
+}
+
 /** 整格选中染色：拖选过程中按实时范围算，松手后按快照算，普通整格选区（CellSelection）按模型算 */
 function syncCellsNow(view: ProseView, host: HTMLElement) {
   const live = liveDragRange(view, host)
@@ -2406,7 +2457,12 @@ function syncCellsNow(view: ProseView, host: HTMLElement) {
       else {
         // Ctrl+A 第一级：TextSelection 恰好覆盖整个单元格内容时，也按整格染色（只染这一格），
         // 否则只有文字被原生 ::selection 铺色、格子背景没铺满，和整表那级的观感不一致。
-        const cell = wholeCellTextSelection(view)
+        // 只在 Ctrl+A 触发的选区上生效（selectAllCellPending）：双击选词等普通选区即使
+        // 恰好选中了整格文字，也不该整格染色。
+        const sel = view.state.selection
+        const armed =
+          selectAllCellPending && sel.from === selectAllCellPending.from && sel.to === selectAllCellPending.to
+        const cell = armed ? wholeCellTextSelection(view) : null
         if (cell) selected = [cell]
       }
     }
@@ -2427,6 +2483,14 @@ function syncCellsNow(view: ProseView, host: HTMLElement) {
         `${selectors.map((sel) => `${sel}::selection, ${sel} *::selection`).join(',\n')} { background: transparent !important; color: inherit !important; }`,
       ].join('\n')
   if (style.textContent !== css) style.textContent = css
+  // Ctrl+A 第一级的标记在选区真正落到目标范围并消费后清掉；没匹配上就保留，
+  // 因为 dispatch 会先触发一次同步（此时 state.selection 还是旧值），不能在那时误清。
+  if (view.state.selection.from !== undefined && selectAllCellPending) {
+    const sel = view.state.selection
+    if (sel.from === selectAllCellPending.from && sel.to === selectAllCellPending.to) {
+      selectAllCellPending = null
+    }
+  }
 }
 
 function isTableDragClassOn() {
@@ -2451,6 +2515,8 @@ function liveDragRange(view: ProseView, host: HTMLElement): { from: number; to: 
   if (anchor == null) return null
   const head = docPosAtPointer(view, host, ptr)
   if (head == null || head === anchor) return null
+  // 冷代码块内起手、指针也一直在同一个块里：这是块内文字拖选，不是「擦过整块」
+  if (dragStaysInsideColdCodeBlock(view, host, anchor, head)) return null
   return { from: Math.min(anchor, head), to: Math.max(anchor, head) }
 }
 
