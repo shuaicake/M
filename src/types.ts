@@ -76,7 +76,7 @@ export interface CaptureHistoryItem {
   thumb: string
 }
 
-export type DocKind = 'markdown' | 'code' | 'image'
+export type DocKind = 'markdown' | 'code' | 'image' | 'video'
 
 /** 查找条的共享开关（区分大小写 / 全词 / 正则），Markdown 与代码共用并持久化 */
 export interface FindToggles {
@@ -99,7 +99,7 @@ export interface DocTab {
   name: string
   /** 文档正文：Markdown 文档是 md 源，代码文档是源码 */
   content: string
-  /** markdown 走 Milkdown，code 走 CodeMirror 代码模式，image 走只读图片查看器 */
+  /** markdown 走 Milkdown，code 走 CodeMirror 代码模式，image / video 走只读查看器 */
   kind: DocKind
   /** 标签所属编辑器窗格 */
   group: PaneId
@@ -131,6 +131,8 @@ export interface Heading {
 
 export interface WeftBridge {
   isElectron: boolean
+  /** 视频媒体地址构造（preload 暴露，供非 React 模块同步使用） */
+  video?: { mediaUrl: (absolutePath: string) => string }
   platform: string
   window: {
     minimize: () => Promise<void>
@@ -156,6 +158,7 @@ export interface WeftBridge {
   }
   clipboard: {
     readText: () => Promise<string>
+    writeText: (text: string) => Promise<boolean>
   }
   editor: {
     onAction: (cb: (payload: { action: string; payload?: unknown }) => void) => () => void
@@ -169,6 +172,10 @@ export interface WeftBridge {
    */
   file: {
     pathForFile: (file: File) => string
+    /** target 是否位于 dir 目录（含子目录）内 */
+    isInside: (dir: string, target: string) => Promise<boolean>
+    /** 绝对路径 → 写进 Markdown 的路径：文档目录内给相对路径，目录外给绝对路径；从不复制文件 */
+    pathForDoc: (docPath: string, absolute: string) => Promise<string>
   }
   dialog: {
     openFolder: () => Promise<string | null>
@@ -182,8 +189,9 @@ export interface WeftBridge {
   }
   fs: {
     readTree: (root: string, maxDepth?: number, remember?: boolean) => Promise<FileNode>
-    readFile: (file: string) => Promise<{ path: string; content: string; mtime: number; image?: boolean }>
+    readFile: (file: string) => Promise<{ path: string; content: string; mtime: number; image?: boolean; video?: boolean }>
     imageInfo: (file: string) => Promise<{ path: string; size: number; mtime: number }>
+    videoInfo: (file: string) => Promise<{ path: string; size: number; mtime: number }>
     writeFile: (file: string, content: string) => Promise<{ path: string; mtime: number }>
     createFile: (file: string, content?: string) => Promise<string>
     createFolder: (dir: string) => Promise<string>

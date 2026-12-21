@@ -80,6 +80,7 @@ function createMockBridge(): WeftBridge {
 
   return {
     isElectron: false,
+    video: { mediaUrl: (absolutePath: string) => `file:///${encodeURI(absolutePath.replace(/\\/g, '/'))}` },
     platform: 'web',
     window: {
       minimize: async () => {},
@@ -108,6 +109,14 @@ function createMockBridge(): WeftBridge {
     },
     clipboard: {
       readText: async () => '',
+      writeText: async (text) => {
+        try {
+          await navigator.clipboard?.writeText(text)
+        } catch {
+          /* 浏览器预览下可能没有权限 */
+        }
+        return true
+      },
     },
     editor: {
       onAction: () => () => {},
@@ -119,6 +128,8 @@ function createMockBridge(): WeftBridge {
     // 拖文件进窗口一律当「不支持」处理。
     file: {
       pathForFile: () => '',
+      isInside: async () => false,
+      pathForDoc: async (_docPath, absolute) => absolute.replace(/\\/g, '/'),
     },
     dialog: {
       openFolder: async () => null,
@@ -135,6 +146,7 @@ function createMockBridge(): WeftBridge {
         mtime: Date.now(),
       }),
       imageInfo: async (file) => ({ path: file, size: 0, mtime: Date.now() }),
+      videoInfo: async (file) => ({ path: file, size: 0, mtime: Date.now() }),
       writeFile: async (file, content) => {
         files[file] = content
         saveDemoFiles(files)

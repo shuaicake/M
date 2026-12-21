@@ -3359,3 +3359,329 @@ html.weft-pm-drag-select .milkdown-code-block .tools {
   user-select: none;
   -webkit-user-select: none;
 }
+
+/* ---------- 文档内嵌视频（`![](x.mp4)` 渲染为播放器，编辑 / 阅读共用同一套界面） ---------- */
+
+/* 真实的 image-block 节点在两种模式下都彻底隐藏：
+   只保留插件挂的 .weft-embed-video-host（带 contentEditable=false + stopEvent），
+   避免空图片块占位、光标落进隐藏节点 */
+.milkdown .milkdown-image-block.weft-video-block {
+  display: none !important;
+}
+
+/* 占位锚点：在正文流里正常占位，EmbeddedVideo 把播放器 portal 到这里
+   （带 .milkdown 前缀：否则 margin 会被 Crepe 的 `.milkdown * { margin: 0 }` 压掉） */
+.milkdown .weft-embed-video-host {
+  display: block;
+  width: 100%;
+  /* 最小 1px：未挂载播放器时 IntersectionObserver 仍能拿到非零尺寸，惰性挂载才会被触发 */
+  min-height: 1px;
+  margin: 14px 0;
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.weft-embed-video {
+  position: relative;
+  display: block;
+  width: 100%;
+  background: transparent;
+}
+
+/* 视频框：按真实宽高比定尺寸，窄窗口下铺满正文列，宽屏下封顶（借鉴 Obsidian 社区 800px 上限的做法）。
+   宽度 = min(100%, 820px, 62vh × 宽高比)，高度由 aspect-ratio 推出来，不会有两侧黑边；
+   封顶后左右是文档底色，框体居中。竖屏视频由 62vh 限高。
+   选择器多带一层 .milkdown：Crepe 的 reset.css 后加载，会盖掉裸类名的 margin:auto */
+.milkdown .weft-embed-video-mount {
+  display: block;
+  width: 100%;
+}
+
+.milkdown .weft-embed-video__frame {
+  --vp-ar: 1.7778;
+  position: relative;
+  width: min(100%, 820px, calc(62vh * var(--vp-ar)));
+  aspect-ratio: var(--vp-ar);
+  margin: 0 auto;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #000;
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 5%), 0 14px 34px rgb(0 0 0 / 26%);
+}
+
+/* 键盘上下移动把选区落到视频节点上时（隐藏的 image-block 获得 .selected），
+   给前一个兄弟锚点里的视频框描一圈强调边，别让光标/选区「看不见」 */
+.weft-embed-video-host:has(+ .milkdown-image-block.weft-video-block.selected) .weft-embed-video__frame {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+/* 右上角常显按钮：在播放器中打开 / 打开所在位置（不再等悬停才出现） */
+.milkdown .weft-embed-video__tools {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.milkdown .weft-embed-video__tool {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid rgb(255 255 255 / 14%);
+  border-radius: 999px;
+  background: rgb(18 18 20 / 60%);
+  color: #f2f1ea;
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.milkdown .weft-embed-video__tool.is-icon {
+  width: 28px;
+  padding: 0;
+}
+
+.milkdown .weft-embed-video__tool:hover {
+  background: rgb(0 0 0 / 82%);
+  border-color: rgb(255 255 255 / 26%);
+  color: #fff;
+}
+
+/* 名字行（`![名字](路径)` 里的名字）：
+   - 阅读态：居中一行小字（.weft-embed-video__caption）
+   - 编辑态平时：同位置的按钮（.weft-embed-video__caption-btn），点击进入行内编辑；
+     没名字时透明占住这行高度，悬停视频 / 键盘选中时才浮出「添加说明…」，出现隐藏都不改文档高度
+   - 编辑态点名字 / 点画面后：这一行原位变成 Markdown 原文 `![名字](链接)`，
+     名字与链接是两个盖在原文上的输入框（absolute），行高固定，进出编辑不抖动、不弹窗
+   三者用同一套排版（同宽、同 padding、同字体行高），切换时整行高度不变。 */
+.milkdown .weft-embed-video__caption,
+.milkdown .weft-embed-video__caption-btn,
+.milkdown .weft-embed-video__caption-line {
+  display: block;
+  width: min(100%, 820px);
+  min-height: 19px;
+  margin: 0 auto;
+  box-sizing: content-box;
+  font-family: inherit;
+  text-align: center;
+}
+
+.milkdown .weft-embed-video__caption {
+  padding: 8px 4px 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.milkdown .weft-embed-video__caption-btn {
+  padding: 8px 4px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-3);
+  cursor: text;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: color 120ms ease;
+}
+
+.milkdown .weft-embed-video__caption-btn:hover {
+  color: var(--text-2);
+}
+
+/* 没名字时：只占位不显示；悬停视频块 / 浮层编辑中 / 键盘选中视频节点时浮出提示 */
+.milkdown .weft-embed-video__caption-btn.is-empty {
+  opacity: 0;
+  transition: opacity 140ms ease, color 120ms ease;
+}
+
+.milkdown .weft-embed-video:hover .weft-embed-video__caption-btn.is-empty,
+.milkdown .weft-embed-video.is-editing .weft-embed-video__caption-btn.is-empty,
+.milkdown .weft-embed-video__caption-btn.is-empty:focus-visible,
+.weft-embed-video-host:has(+ .milkdown-image-block.weft-video-block.selected)
+  .weft-embed-video__caption-btn.is-empty {
+  opacity: 1;
+}
+
+/* 行内 Markdown 编辑行：! [名字] (链接)，与上面同宽、同 padding、同字体、同行高；
+   两个输入框就在括号之间，宽度由 JS 按内容设 style.width，输入时原地伸缩 */
+.milkdown .weft-embed-video__caption-line.is-md-editing {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 4px 0;
+  min-height: 19px;
+  font-size: 12.5px;
+  line-height: 19px;
+  color: var(--text-3);
+  cursor: text;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.milkdown .weft-embed-video__caption-line.is-md-editing .weft-embed-video__md-bang,
+.milkdown .weft-embed-video__caption-line.is-md-editing .weft-embed-video__md-bracket {
+  flex: none;
+  color: var(--text-3);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  line-height: 19px;
+  opacity: 0.75;
+}
+
+/* 输入框：无边框透明，只留光标和底部细线，看起来就是原文里的文字；高度与行高一致，不改变整行高度 */
+.milkdown .weft-embed-video__caption-line.is-md-editing .weft-embed-video__md-input {
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 19px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid var(--accent);
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 19px;
+  text-align: center;
+  outline: none;
+  caret-color: var(--accent);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.milkdown .weft-embed-video__caption-line.is-md-editing .weft-embed-video__md-input.is-src {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  text-align: left;
+}
+
+.milkdown .weft-embed-video__caption-line.is-md-editing .weft-embed-video__md-input::placeholder {
+  color: var(--text-3);
+  opacity: 0.6;
+}
+
+/* 编辑态点画面可编辑：鼠标给个提示，行内编辑中画面描一圈强调边 */
+.milkdown .weft-embed-video.is-editable .vp__frame {
+  cursor: pointer;
+}
+
+.milkdown .weft-embed-video.is-editing .weft-embed-video__frame {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.milkdown .weft-embed-video__placeholder.is-editable {
+  cursor: pointer;
+}
+
+.milkdown .weft-embed-video__placeholder-hint {
+  color: var(--text-3);
+  font-size: 11.5px;
+  opacity: 0.85;
+}
+
+/* 缺文件 / 指向文件夹时的占位 */
+.milkdown .weft-embed-video.is-error {
+  width: min(100%, 820px);
+  margin: 0 auto;
+  border-radius: 10px;
+  border: 1px dashed var(--border);
+  background: color-mix(in srgb, var(--panel, #141413) 70%, transparent);
+}
+
+.milkdown .weft-embed-video__placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 150px;
+  padding: 26px 18px;
+  color: var(--text-2);
+  font-size: 13px;
+  text-align: center;
+  line-height: 1.6;
+}
+
+.milkdown .weft-embed-video__placeholder-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: var(--hover);
+  color: var(--text-2);
+}
+
+.milkdown .weft-embed-video__placeholder-title {
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.milkdown .weft-embed-video__placeholder-detail {
+  max-width: 80%;
+  color: var(--text-3);
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.milkdown .weft-embed-video__placeholder-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.milkdown .weft-embed-video__btn {
+  height: 28px;
+  padding: 0 11px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background var(--fast), color var(--fast), border-color var(--fast);
+}
+
+.milkdown .weft-embed-video__btn:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.milkdown .weft-embed-video__btn.is-primary {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--accent-text);
+  font-weight: 500;
+}
+
+.weft-embed-video__btn.is-primary:hover {
+  background: var(--accent-2, var(--accent));
+  color: var(--accent-text);
+}

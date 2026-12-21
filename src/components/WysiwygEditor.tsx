@@ -9,7 +9,7 @@ import {
 import '@milkdown/crepe/theme/common/style.css'
 import 'katex/dist/katex.min.css'
 import { Crepe } from '@milkdown/crepe'
-import { editorViewCtx, prosePluginsCtx } from '@milkdown/kit/core'
+import { editorViewCtx, prosePluginsCtx, remarkPluginsCtx } from '@milkdown/kit/core'
 import {
   AllSelection,
   NodeSelection,
@@ -138,6 +138,10 @@ import { installWeftBlankClick } from '../lib/prose-blank-click'
 import { installHeadingRowHover } from '../lib/prose-heading-hover'
 import { collapsedHeadingRange, createHeadingFoldPlugin, headingFoldKey } from '../lib/prose-heading-fold'
 import { codeFoldKey, createCodeFoldPlugin } from '../lib/prose-code-fold'
+import { collectEmbeddedVideos, createVideoBlockPlugin, sameEmbeddedVideos } from '../lib/prose-video-block'
+import { isVideoPathLike } from '../lib/prose-video-block'
+import { patchVideoImageBlockSchema, weftVideoRemarkPlugin } from '../lib/milkdown-video-schema'
+import { EmbeddedVideo } from './EmbeddedVideo'
 import { markSplitScrollMapDirtyDebounced } from '../lib/split-scroll-map-events'
 import { codeBlockConfig } from '@milkdown/kit/component/code-block'
 import { blockConfig } from '@milkdown/kit/plugin/block'
@@ -249,6 +253,8 @@ export function WysiwygEditor({
   const editableRef = useRef(editable)
   editableRef.current = editable
   const pathRef = useRef(path)
+  /** 内嵌视频列表：从 ProseMirror 文档收集到的视频节点（按出现顺序渲染，key 用 index） */
+  const [embeddedVideos, setEmbeddedVideos] = useState<Array<{ pos: number; src: string; caption: string }>>([])
   const onChangeRef = useRef(onChange)
   const onSplitScrollerReadyRef = useRef(onSplitScrollerReady)
   const onProseMirrorRootRef = useRef(onProseMirrorRoot)
@@ -1267,6 +1273,17 @@ export function WysiwygEditor({
         [Crepe.Feature.ImageBlock]: {
           blockCaptionPlaceholderText: '添加图注…',
           onUpload: async (file: File) => {
+            // 视频不走图片的 saveImage（那会把数据塞进 dataURL）：不复制文件，直接写路径
+            const filePath = window.weft?.file?.pathForFile(file) || ''
+            if (filePath && isVideoPathLike(filePath)) {
+              const docPath = pathRef.current
+              try {
+                if (docPath && !docPath.startsWith('weft://')) return await bridge.file.pathForDoc(docPath, filePath)
+              } catch {
+                /* 退回绝对路径 */
+              }
+              return filePath.replace(/\\/g, '/')
+            }
             const dataUrl = await readAsDataURL(file)
             const docPath = pathRef.current
             if (!docPath || docPath.startsWith('weft://')) return dataUrl
@@ -1274,6 +1291,8 @@ export function WysiwygEditor({
           },
           proxyDomURL: async (url: string) => {
             if (/^(https?:|data:|blob:|weft:)/i.test(url)) return url
+            // 视频块由插件渲染 <video>，不需要走图片的 base64 代理（大视频会把内存撑爆）
+            if (isVideoPathLike(url)) return url
             const docPath = pathRef.current
             if (!docPath || docPath.startsWith('weft://')) return url
             const base = docPath.replace(/[\\/][^\\/]*$/, '').replace(/\\/g, '/')
@@ -1319,11 +1338,20 @@ export function WysiwygEditor({
             },
           } as unknown as Parameters<typeof ctx.set>[1]
         )
+        // 内嵌视频保真：mdast 阶段把 `![说明](x.mp4)` 的 alt 挪到 title（→ caption），
+        // 让 Crepe 原生 image-block 解析拿到正确 caption，首次解析不丢说明文字
+        ctx.update(remarkPluginsCtx, (prev) => [
+          ...prev,
+          { plugin: weftVideoRemarkPlugin as unknown as (typeof prev)[number]['plugin'], options: {} },
+        ])
         ctx.update(prosePluginsCtx, (prev) => [
           ...prev,
           weftProseCaretPlugin(),
           createHeadingFoldPlugin(path),
           createCodeFoldPlugin(path),
+          // 文档内嵌视频：隐藏图片节点、在原位放锚点，播放器由外层 EmbeddedVideo 统一 portal 渲染
+          // （编辑态与阅读态共用同一套控件，只动视图层，不改文档结构）
+          createVideoBlockPlugin(),
         ])
         ctx.update(codeBlockConfig.key, (prev) => ({
           ...prev,
@@ -1345,14 +1373,42 @@ export function WysiwygEditor({
       lastEmitted.current = out
       onChangeRef.current(out)
     }
+    /** 阅读态需要单独渲染的内嵌视频列表：直接读 PM 文档（比解析 markdown 更准，不怕写法差异） */
+    function syncEmbeddedVideos(crepeInstance: Crepe) {
+      try {
+        const view = crepeInstance.editor.ctx.get(editorViewCtx)
+        if (!view?.state) return
+        const next = collectEmbeddedVideos(view.state.doc)
+        setEmbeddedVideos((prev) => (sameEmbeddedVideos(prev, next) ? prev : next))
+      } catch {
+        /* 编辑器尚未就绪 */
+      }
+    }
     mathFlushRef.current = emitMarkdownToStore
 
     crepe.on((listener) => {
-      listener.markdownUpdated((_ctx, next) => {
+      listener.markdownUpdated((ctx, next) => {
         // 行内公式源码编辑中：草稿式实时写回先不发；提交时由 commitMathEditor 一次性 flush，
         // 取消时什么都不发——store 与统一撤销栈里都不会出现被取消的编辑。
         if (mathEditingRef.current) return
+        // 统一撤销 / 重做刚把正文整篇换回旧内容时，Milkdown 200ms 防抖里还挂着替换前的旧事务，
+        // 它序列化出来的是「被撤销掉的内容」，与当前视图不一致：直接丢弃，
+        // 否则按完 Ctrl+Z 过 200ms 旧内容又被写回 store，看起来像撤销没生效
+        try {
+          if (next !== crepe.getMarkdown()) return
+        } catch {
+          /* 读取失败时照常发出 */
+        }
         emitMarkdownToStore(next)
+        try {
+          const view = ctx.get(editorViewCtx)
+          if (view?.state) {
+            const list = collectEmbeddedVideos(view.state.doc)
+            setEmbeddedVideos((prev) => (sameEmbeddedVideos(prev, list) ? prev : list))
+          }
+        } catch {
+          /* 忽略 */
+        }
       })
       listener.selectionUpdated((ctx, selection) => {
         if (disposed || !selection) return
@@ -1583,6 +1639,16 @@ export function WysiwygEditor({
       applyWeftCodeBlockMirrorTheme(crepe)
       setReady(true)
       crepe.setReadonly(!editableRef.current)
+      // schema 建好后给 image-block 打视频保真补丁：视频节点序列化保留 ![说明](x.mp4)。
+      // 解析侧的 alt→caption 由 remark 插件（weftVideoRemarkPlugin）在首次解析前完成，这里只管序列化。
+      try {
+        const schema = crepe.editor.ctx.get(editorViewCtx).state.schema
+        patchVideoImageBlockSchema(schema)
+      } catch {
+        /* 打不上补丁只会退化成 Crepe 默认的 ![1.00](x.mp4) */
+      }
+      // 初始化完成后收集一遍文档内嵌视频（阅读态直接渲染它们）
+      syncEmbeddedVideos(crepe)
       window.requestAnimationFrame(() => {
         if (splitPaneRef.current) requestMermaidScan()
         else refreshMermaid()
@@ -1716,6 +1782,27 @@ export function WysiwygEditor({
         }
       }
       wrappedReplace()
+      // 统一撤销 / 重做下发的整篇替换带 addToHistory:false，Milkdown 的 markdownUpdated 不会触发，
+      // 内嵌视频列表（React 状态）不会跟着刷新：这里主动同步，否则撤销图注 / 链接后画面仍显示旧值
+      try {
+        const nextVideos = collectEmbeddedVideos(view.state.doc)
+        setEmbeddedVideos((prev) => (sameEmbeddedVideos(prev, nextVideos) ? prev : nextVideos))
+      } catch {
+        /* 忽略 */
+      }
+      // 撤销把视频节点整块换掉时旧播放器被卸载，焦点会掉到 body，后续 Ctrl+Z 就没人接了；
+      // 只在焦点真的落空时补回正文（用户在别处操作时不抢焦点）
+      if (fromHistory) {
+        requestAnimationFrame(() => {
+          if (!document.activeElement || document.activeElement === document.body) {
+            try {
+              view.focus()
+            } catch {
+              /* 忽略 */
+            }
+          }
+        })
+      }
       /** 左侧改稿引起的正文重排/重锚定，不要回传给左侧滚动 */
       if (splitPaneRef.current) holdSplitScrollSync()
       const finish = () => {
@@ -2063,7 +2150,7 @@ export function WysiwygEditor({
       if (event.button !== 0) return
       const target = event.target
       if (!(target instanceof Node) || !scroller.contains(target)) return
-      if (target instanceof Element && target.closest('button, .weft-table-bar, .milkdown-toolbar, .milkdown-latex-inline-edit, span[data-type="math_inline"]')) return
+      if (target instanceof Element && target.closest('button, input, textarea, select, .weft-table-bar, .milkdown-toolbar, .milkdown-latex-inline-edit, span[data-type="math_inline"], .weft-embed-video__caption-line, .weft-embed-video__caption-btn')) return
       const pm = host.querySelector<HTMLElement>('.ProseMirror')
       /**
        * 表格块的 padding：命中的是 wrapper 而不是单元格，PM 会把光标丢回表格外的上一块。
@@ -2394,8 +2481,8 @@ export function WysiwygEditor({
         const live = crepeNow.getMarkdown()
         if (live !== lastEmitted.current) mathFlushRef.current?.(live)
       }
-      if (isUndo) undoMarkdownDoc(pathRef.current)
-      else redoMarkdownDoc(pathRef.current)
+      if (isUndo) applyUnifiedHistory(true)
+      else applyUnifiedHistory(false)
     }
     host.addEventListener('keydown', onKeyDown, true)
     const onFocusIn = (event: FocusEvent) => {
@@ -2472,9 +2559,10 @@ export function WysiwygEditor({
     let lastPointer = { x: 0, y: 0 }
 
     // 命中图片块内部任意空白（缩放热区、操作层以外的区域）都视为点在图片上
+    // 视频块（weft-video-block）由插件接管，不算图片点击，不打开灯箱/缩放
     const imageOfBlock = (target: HTMLElement | null) => {
       const block = target?.closest<HTMLElement>('.milkdown-image-block')
-      if (!block) return null
+      if (!block || block.classList.contains('weft-video-block')) return null
       if (target?.closest('.operation, .caption-input, button, input, textarea')) return null
       return block.querySelector<HTMLImageElement>('img[data-type="image-block"], img[data-type]')
     }
@@ -2720,7 +2808,9 @@ export function WysiwygEditor({
       const target = event.target as HTMLElement | null
       if (
         !target ||
-        target.closest('.cm-editor, .tools, button, .milkdown-block-handle, .weft-mermaid__bar')
+        target.closest(
+          '.cm-editor, .tools, button, input, textarea, select, [contenteditable="true"], .milkdown-block-handle, .weft-mermaid__bar, .weft-embed-video-host'
+        )
       ) {
         return false
       }
@@ -3834,6 +3924,16 @@ export function WysiwygEditor({
     // 代码块里嵌套着 CodeMirror 等编辑区，默认不接收 drop，浏览器会在这些区域取消拖放。
     // 手柄发起的块拖拽把整个编辑区标记为可放置，drop 才会稳定派发到下面的 onDrop
     const onBlockDragOver = (event: DragEvent) => {
+      // 系统拖入文件（视频等）时也要放行，否则浏览器不会派发 drop
+      const types = event.dataTransfer?.types
+      if (!dragSource && types && Array.from(types).includes('Files')) {
+        const item = event.dataTransfer?.items?.[0]
+        if (item && item.kind === 'file' && /^video\//i.test(item.type)) {
+          event.preventDefault()
+          if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+        }
+        return
+      }
       if (!dragSource) return
       event.preventDefault()
       if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
@@ -3841,6 +3941,22 @@ export function WysiwygEditor({
 
     const onDrop = (event: DragEvent) => {
       const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+      // 从系统拖入视频文件：插成内嵌视频节点（不复制文件，按目录内/外写相对/绝对路径）
+      const droppedFile = !handleDragStarted ? event.dataTransfer?.files?.[0] : undefined
+      if (droppedFile && view) {
+        const droppedPath = window.weft?.file?.pathForFile(droppedFile) || ''
+        if (droppedPath && isVideoPathLike(droppedPath)) {
+          event.preventDefault()
+          event.stopPropagation()
+          const at = view.posAtCoords({ left: event.clientX, top: event.clientY })
+          if (at) {
+            const $pos = view.state.doc.resolve(at.pos)
+            view.dispatch(view.state.tr.setSelection(TextSelection.near($pos)))
+          }
+          void insertVideoPath(droppedPath)
+          return
+        }
+      }
       // 手柄发起的拖拽即使没解析出源块，也要拦住 PM 的默认处理，
       // 否则它会沿用 mousedown 时缓存的旧 NodeSelection 去搬错块
       if (!view || !handleDragStarted) return
@@ -4372,6 +4488,43 @@ export function WysiwygEditor({
     setTableMenu(false)
   }
 
+  /**
+   * 在光标处插入一个内嵌视频节点（复用 image-block / image 节点，src 是视频路径）。
+   * 路径落盘策略：不复制文件；文档目录内写相对路径，目录外写绝对路径（主进程 file:pathForDoc）。
+   * 放在组件级：runEditorAction（插入菜单）和 onDrop（系统拖入）都要用。
+   */
+  const insertVideoPath = async (absolutePath: string) => {
+    const docPath = pathRef.current
+    let src = absolutePath
+    if (docPath && !docPath.startsWith('weft://')) {
+      try {
+        src = await bridge.file.pathForDoc(docPath, absolutePath)
+      } catch {
+        src = absolutePath.replace(/\\/g, '/')
+      }
+    }
+    const current = crepeRef.current?.editor.ctx.get(editorViewCtx)
+    if (!current) return
+    const type = current.state.schema.nodes['image-block'] ?? current.state.schema.nodes.image
+    if (!type) return
+    // 插入时的默认名字 = 视频文件名（编码后的主机名 / 路径段在显示时已解码；中文文件名原样保留）
+    const rawName = absolutePath.split(/[\\/]/).pop() || ''
+    let defaultCaption = rawName
+    try {
+      defaultCaption = decodeURIComponent(rawName)
+    } catch {
+      defaultCaption = rawName
+    }
+    const node =
+      type.name === 'image-block'
+        ? type.create({ src, caption: defaultCaption, ratio: 1 })
+        : type.create({ src, alt: defaultCaption })
+    const $from = current.state.selection.$from
+    const pos = $from.depth >= 1 ? $from.after(1) : current.state.selection.to
+    current.dispatch(current.state.tr.insert(pos, node).scrollIntoView())
+    current.focus()
+  }
+
   const runEditorAction = (action: EditorAction) => {
     const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
     if (!view) return
@@ -4381,8 +4534,7 @@ export function WysiwygEditor({
     if (cmView) {
       if (action === 'undo' || action === 'redo') {
         // 与快捷键一致：走统一 Markdown 撤销栈
-        if (action === 'undo') undoMarkdownDoc(pathRef.current)
-        else redoMarkdownDoc(pathRef.current)
+        applyUnifiedHistory(action === 'undo')
         cmView.focus()
         return
       }
@@ -4741,6 +4893,23 @@ export function WysiwygEditor({
       }
       input.click()
     }
+    if (action === 'video') {
+      if (!prepareBlockAction()) return
+      const input = document.createElement('input')
+      input.type = 'file'
+      input.accept = 'video/mp4,video/webm,video/quicktime,video/ogg,.mp4,.m4v,.webm,.mov,.ogv'
+      input.onchange = () => {
+        const file = input.files?.[0]
+        if (!file) return
+        const filePath = window.weft?.file?.pathForFile(file) || ''
+        if (!filePath) {
+          useWeft.getState().showToast('读不到文件路径：请把视频拖进正文，或在文件树里双击打开', 'error')
+          return
+        }
+        void insertVideoPath(filePath)
+      }
+      input.click()
+    }
   }
 
   useEffect(() => {
@@ -4866,6 +5035,88 @@ export function WysiwygEditor({
   const menuDown = !!tableBar && tableBar.top < 240
   // 表格靠右时网格改成右对齐，避免超出窗口
   const gridRight = !!tableBar && tableBar.left + 220 > window.innerWidth
+
+  /**
+   * 统一撤销 / 重做：下发后立刻把正文对齐到 store 里的目标版本。
+   * 两处必须兜底：
+   * 1) 刚提交完还在 Milkdown 200ms 防抖里就按 Ctrl+Z：写入新内容 + 撤销回旧内容在同一个事件里被 React 批处理，
+   *    markdown prop 没有变化 → applyRemote 不跑，正文会留在新内容上；
+   * 2) 迟到的 markdownUpdated 会把被撤销的内容又写回 store。
+   * 这里直接用目标 markdown 整篇替换（不写历史），并同步内嵌视频列表；lastEmitted 指向目标后，
+   * 迟到的 markdownUpdated 会被「与当前视图不一致」拦掉。
+   */
+  const applyUnifiedHistory = (isUndo: boolean) => {
+    const path = pathRef.current
+    const ok = isUndo ? undoMarkdownDoc(path) : redoMarkdownDoc(path)
+    if (!ok) return
+    const crepeNow = crepeRef.current
+    if (!crepeNow) return
+    const storeDoc = useWeft.getState().docs.find((item) => item.path === path && item.kind === 'markdown')
+    const view = crepeNow.editor.ctx.get(editorViewCtx)
+    if (!storeDoc || !view?.state) return
+    const target = storeDoc.content
+    try {
+      if (target !== crepeNow.getMarkdown()) {
+        crepeNow.editor.action(replaceAllPreservingUndo(target))
+        lastEmitted.current = target
+      }
+      const nextVideos = collectEmbeddedVideos(view.state.doc)
+      setEmbeddedVideos((prev) => (sameEmbeddedVideos(prev, nextVideos) ? prev : nextVideos))
+    } catch {
+      return
+    }
+    // 整篇替换可能把正在聚焦的播放器节点换掉、焦点掉到 body：下一拍补回正文，连续 Ctrl+Z 才接得上
+    const restoreFocus = () => {
+      if (document.activeElement && document.activeElement !== document.body) return
+      try {
+        view.focus()
+      } catch {
+        /* 忽略 */
+      }
+    }
+    window.setTimeout(restoreFocus, 0)
+    window.setTimeout(restoreFocus, 80)
+  }
+
+  /** 行内编辑 `![名字](链接)` 提交时写回 image-block 的 src / caption：走正文事务，撤销/重做与 Markdown 保存
+      都走原有链路；按出现顺序 + 原 src 校验定位，避免节点位置漂移改错视频。
+      改了链接但没改名字、且名字还是「旧文件名」（默认名）时，名字跟着新文件名走；自定义名字不动。 */
+  const updateEmbeddedVideoInfo = (index: number, src: string, next: { src: string; caption: string | null }) => {
+    const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+    if (!view?.state) return
+    const target = collectEmbeddedVideos(view.state.doc)[index]
+    if (!target || target.src !== src) return
+    const node = view.state.doc.nodeAt(target.pos)
+    if (!node) return
+    const baseNameOf = (value: string) => {
+      const trimmed = value.trim()
+      if (/^(https?:)?\/\//i.test(trimmed)) {
+        try {
+          return decodeURIComponent(new URL(trimmed).pathname.split('/').filter(Boolean).pop() || '')
+        } catch {
+          return trimmed.split(/[?#]/)[0].split('/').pop() || ''
+        }
+      }
+      return trimmed.split(/[\\/]/).pop() || ''
+    }
+    const currentCaption = String(node.attrs?.caption ?? '')
+    let nextCaption = currentCaption
+    if (next.caption !== null) nextCaption = next.caption
+    else if (next.src !== src) {
+      const oldBase = baseNameOf(src)
+      const newBase = baseNameOf(next.src)
+      // 只有名字仍是旧文件名（默认名）时才跟着新文件名走；用户主动清空的名字保持为空
+      if (currentCaption && currentCaption === oldBase) nextCaption = newBase || currentCaption
+    }
+    if (next.src === src && nextCaption === currentCaption) return
+    try {
+      view.dispatch(view.state.tr.setNodeMarkup(target.pos, undefined, { ...node.attrs, src: next.src, caption: nextCaption }))
+    } catch {
+      return
+    }
+    const updated = collectEmbeddedVideos(view.state.doc)
+    setEmbeddedVideos((prev) => (sameEmbeddedVideos(prev, updated) ? prev : updated))
+  }
 
   return (
     <div
@@ -5258,6 +5509,25 @@ export function WysiwygEditor({
       ) : null}
       <div className={`editor-page ${editable ? 'weft-editing' : 'is-reading'}`}>
         <div className="weft-milkdown" ref={hostRef} />
+        {ready && embeddedVideos.length
+          ? embeddedVideos.map((item, index) => (
+              <EmbeddedVideo
+                // 只用出现顺序作 key：改链接时保留同一个实例（内部 VideoPlayer 自己按 src 重挂），
+                // 这样提交后的焦点恢复还能把焦点落回新播放器上，紧接着 Ctrl+Z 不会落空
+                key={`weft-video:${index}`}
+                src={item.src}
+                caption={item.caption}
+                docPath={path}
+                index={index}
+                editable={editable}
+                scopeRef={hostRef}
+                onVideoInfoChange={(next) => updateEmbeddedVideoInfo(index, item.src, next)}
+                onOpenPlayer={(absolute) => {
+                  void useWeft.getState().openFile(absolute)
+                }}
+              />
+            ))
+          : null}
         {ready ? null : <div className="editor-loading">正在准备编辑器…</div>}
       </div>
     </div>

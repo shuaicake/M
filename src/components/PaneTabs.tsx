@@ -383,8 +383,10 @@ export function PaneTabs({ pane, onClosePane }: { pane: PaneId; onClosePane?: ()
             }}
             title={`${doc.path}\n按住拖动可排序；拖到窗格边缘分屏，窗格中央移动，右键更多操作`}
           >
-            <span className={`tab__icon${doc.kind === 'code' ? ' is-code' : doc.kind === 'image' ? ' is-image' : ''}`}>
-              <Icon name={doc.kind === 'code' ? 'source' : 'file'} size={13} />
+            <span
+              className={`tab__icon${doc.kind === 'code' ? ' is-code' : doc.kind === 'image' ? ' is-image' : doc.kind === 'video' ? ' is-video' : ''}`}
+            >
+              <Icon name={doc.kind === 'code' ? 'source' : doc.kind === 'video' ? 'film' : 'file'} size={13} />
             </span>
             <span className="tab__name">{doc.name.replace(/\.mdx?$|\.markdown$|\.txt$/, '')}</span>
             <button

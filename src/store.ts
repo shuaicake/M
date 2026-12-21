@@ -990,8 +990,8 @@ export const useWeft = create<WeftState>((set, get) => ({
 
   updateDoc(path, content, options) {
     const previous = get().docs.find((doc) => doc.path === path)
-    // 图片是只读查看器，不参与文本编辑 / 自动保存
-    if (previous?.kind === 'image') return
+    // 图片 / 视频是只读查看器，不参与文本编辑 / 自动保存
+    if (previous?.kind === 'image' || previous?.kind === 'video') return
     if (!options?.skipHistory && previous && previous.kind === 'markdown' && previous.content !== content) {
       recordChange(path, previous.content, content)
     }

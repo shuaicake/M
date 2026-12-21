@@ -40,6 +40,9 @@ const CodeFileEditor = lazy(() =>
 const ImageViewer = lazy(() =>
   import('./components/ImageViewer').then((mod) => ({ default: mod.ImageViewer }))
 )
+const VideoViewer = lazy(() =>
+  import('./components/VideoViewer').then((mod) => ({ default: mod.VideoViewer }))
+)
 const CommandPalette = lazy(() =>
   import('./components/CommandPalette').then((mod) => ({ default: mod.CommandPalette }))
 )
@@ -67,6 +70,13 @@ const PaneEditor = memo(function PaneEditor({
     return (
       <Suspense fallback={<div className="editor-loading">正在打开图片…</div>}>
         <ImageViewer key={paneKey} path={doc.path} name={doc.name} />
+      </Suspense>
+    )
+  }
+  if (doc.kind === 'video') {
+    return (
+      <Suspense fallback={<div className="editor-loading">正在打开视频…</div>}>
+        <VideoViewer key={paneKey} path={doc.path} name={doc.name} active={active} />
       </Suspense>
     )
   }
@@ -347,10 +357,10 @@ export default function App() {
           scheduleTreeRefresh()
           return
         }
-        // 图片是只读查看器：内容恒为空，靠 mtime 判断是否换了文件，交给查看器换 src 重载
+        // 图片 / 视频是只读查看器：内容恒为空，靠 mtime 判断是否换了文件，交给查看器换 src 重载
         if (file.content === doc.content && file.mtime === doc.mtime) return
         scheduleTreeRefresh()
-        if (doc.kind === 'image') {
+        if (doc.kind === 'image' || doc.kind === 'video') {
           useWeft.setState((current) => ({
             docs: current.docs.map((item) =>
               item.path === doc.path ? { ...item, mtime: file.mtime, savedAt: Date.now() } : item
@@ -458,8 +468,8 @@ export default function App() {
       }
 
       if (matchesAction(state.settings, event, 'find')) {
-        // 代码文件的查找由代码编辑器自己的查找条处理；图片查看器没有文字可查
-        if (activeDoc?.kind === 'code' || activeDoc?.kind === 'image') return
+        // 代码文件的查找由代码编辑器自己的查找条处理；图片 / 视频查看器没有文字可查
+        if (activeDoc?.kind === 'code' || activeDoc?.kind === 'image' || activeDoc?.kind === 'video') return
         event.preventDefault()
         state.openFind(undefined, false)
         return
@@ -467,7 +477,7 @@ export default function App() {
 
       if (matchesAction(state.settings, event, 'replace')) {
         // 代码文件里替换由 CodeFileEditor 捕获；Markdown 复用查找条并展开替换行
-        if (activeDoc?.kind === 'code' || activeDoc?.kind === 'image') return
+        if (activeDoc?.kind === 'code' || activeDoc?.kind === 'image' || activeDoc?.kind === 'video') return
         event.preventDefault()
         state.openFind(undefined, true)
         return
@@ -746,7 +756,7 @@ export default function App() {
       <Suspense fallback={null}>
         <CommandPalette />
       </Suspense>
-      {findOpen && active && active.kind !== 'code' && active.kind !== 'image' ? (
+      {findOpen && active && active.kind !== 'code' && active.kind !== 'image' && active.kind !== 'video' ? (
         <Suspense fallback={null}>
           <FindBar />
         </Suspense>

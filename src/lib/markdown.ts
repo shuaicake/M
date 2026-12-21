@@ -163,6 +163,25 @@ md.renderer.rules.math_block = (tokens, idx) => {
   }
 }
 
+/**
+ * 图片语法指向视频文件（`![](assets/demo.mp4)`）时渲染成 <video controls>：
+ * 用于导出 HTML / PDF / Word 兜底、复制为 HTML 以及在 markdown 渲染管线里正确出视频。
+ * 路径不做解析，留给导出阶段（export.ts）统一转成 data URL / 封面帧。
+ */
+const VIDEO_EXT_RE = /\.(mp4|m4v|webm|mov|ogv)$/i
+const defaultImage = md.renderer.rules.image!
+md.renderer.rules.image = (tokens, idx, options, env, self) => {
+  const token = tokens[idx]
+  const src = token.attrGet('src') || ''
+  if (!VIDEO_EXT_RE.test(src.split(/[?#]/)[0].trim())) {
+    return defaultImage(tokens, idx, options, env, self)
+  }
+  const alt = escapeHtml(token.content || '')
+  const title = token.attrGet('title')
+  const titleAttr = title ? ` title="${escapeHtml(title)}"` : ''
+  return `<video class="weft-export-video" controls preload="metadata" src="${escapeHtml(src)}"${titleAttr}>${alt}</video>`
+}
+
 const defaultFence = md.renderer.rules.fence!
 md.renderer.rules.fence = (tokens, idx, options, env, self) => {
   const token = tokens[idx]

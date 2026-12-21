@@ -38,6 +38,20 @@ export type IconName =
   | 'arrow-right'
   | 'camera'
   | 'info'
+  | 'film'
+  | 'play'
+  | 'pause'
+  | 'volume'
+  | 'volume-mute'
+  | 'fullscreen'
+  | 'exit-fullscreen'
+  | 'pip'
+  | 'camera2'
+  | 'zoom'
+  | 'zoom-out'
+  | 'help'
+  | 'ratio'
+  | 'next'
 
 const paths: Record<IconName, JSX.Element> = {
   folder: <path d="M3.5 7.5a2 2 0 0 1 2-2h3.2l1.8 2h8a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" />,
@@ -201,6 +215,71 @@ const paths: Record<IconName, JSX.Element> = {
       <path d="M12 17v1.8" strokeWidth={2.4} />
     </>
   ),
+  film: (
+    <>
+      <rect x="3.5" y="5" width="17" height="14" rx="2" />
+      <path d="M8 5v14M16 5v14M3.5 9.5H8M3.5 14.5H8M16 9.5h4.5M16 14.5h4.5" />
+    </>
+  ),
+  play: <path d="M8 5.5v13l11-6.5z" fill="currentColor" stroke="none" />,
+  pause: (
+    <>
+      <rect x="7" y="5" width="3.5" height="14" rx="1" fill="currentColor" stroke="none" />
+      <rect x="13.5" y="5" width="3.5" height="14" rx="1" fill="currentColor" stroke="none" />
+    </>
+  ),
+  volume: (
+    <>
+      <path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z" />
+      <path d="M15.5 9a4.5 4.5 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11" />
+    </>
+  ),
+  'volume-mute': (
+    <>
+      <path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z" />
+      <path d="m16 9.5 5 5m0-5-5 5" />
+    </>
+  ),
+  fullscreen: <path d="M4.5 9V4.5H9M15 4.5h4.5V9M19.5 15v4.5H15M9 19.5H4.5V15" />,
+  'exit-fullscreen': <path d="M9 4.5V9H4.5M19.5 9H15V4.5M15 19.5V15h4.5M4.5 15H9v4.5" />,
+  pip: (
+    <>
+      <rect x="3.5" y="5" width="17" height="14" rx="2" />
+      <rect x="12" y="11.5" width="6.5" height="4.5" rx="1" fill="currentColor" stroke="none" />
+    </>
+  ),
+  camera2: (
+    <>
+      <path d="M4 8.5h3l1.4-2h7.2L17 8.5h3v10H4z" />
+      <circle cx="12" cy="13.5" r="3" />
+    </>
+  ),
+  zoom: (
+    <>
+      <circle cx="11" cy="11" r="6" />
+      <path d="m20 20-4.5-4.5M8.5 11h5M11 8.5v5" />
+    </>
+  ),
+  'zoom-out': (
+    <>
+      <circle cx="11" cy="11" r="6" />
+      <path d="m20 20-4.5-4.5M8.5 11h5" />
+    </>
+  ),
+  help: (
+    <>
+      <circle cx="12" cy="12" r="8" />
+      <path d="M9.6 9.6a2.4 2.4 0 1 1 3.6 2.1c-.9.6-1.2 1.1-1.2 2" />
+      <path d="M12 17v1.2" strokeWidth={2.2} />
+    </>
+  ),
+  ratio: (
+    <>
+      <rect x="3.5" y="5.5" width="17" height="13" rx="2" />
+      <path d="M8 15V9h4" />
+    </>
+  ),
+  next: <path d="M7 5.5v13l8-6.5zM17 5.5v13" fill="currentColor" stroke="none" />,
 }
 
 interface IconProps {

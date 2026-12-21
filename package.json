@@ -21,7 +21,10 @@
     "dist:portable": "npm run icon && npm run build && node scripts/electron-pack.cjs --target=portable",
     "dist:all": "npm run icon && npm run build && node scripts/electron-pack.cjs --target=all",
     "pack": "npm run icon && npm run build && node scripts/electron-pack.cjs --dir",
-    "probe:cmout": "node scripts/cm-out-probe.cjs"
+    "probe:cmout": "node scripts/cm-out-probe.cjs",
+    "probe:video": "node scripts/video-probe.cjs",
+    "probe:embed": "node scripts/embed-probe.cjs",
+    "probe:remote": "node scripts/remote-video-probe.cjs"
   },
   "dependencies": {
     "uiohook-napi": "^1.5.4"

@@ -4,8 +4,22 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron')
 
 const invoke = (channel, ...args) => ipcRenderer.invoke(channel, ...args)
 
+/** 与 src/lib/video-media.ts 的 mediaUrl() 同一套规则：绝对路径 → m-media://file/<逐段编码> */
+const mediaUrl = (absolutePath) => {
+  const normalized = String(absolutePath || '').replace(/\\/g, '/')
+  const encoded = normalized
+    .split('/')
+    .map((segment) => encodeURIComponent(segment))
+    .join('/')
+  return `m-media://file/${encoded}`
+}
+
 contextBridge.exposeInMainWorld('weft', {
   isElectron: true,
+  /** 视频媒体地址构造：给 ProseMirror 插件等非 React 模块同步调用 */
+  video: {
+    mediaUrl,
+  },
   platform: process.platform,
   window: {
     minimize: () => invoke('window:minimize'),
@@ -43,6 +57,7 @@ contextBridge.exposeInMainWorld('weft', {
   },
   clipboard: {
     readText: () => invoke('clipboard:readText'),
+    writeText: (text) => invoke('clipboard:writeText', text),
   },
   editor: {
     onAction: (cb) => {
@@ -67,6 +82,10 @@ contextBridge.exposeInMainWorld('weft', {
         return ''
       }
     },
+    /** 判断绝对路径是否在某个目录（或其子目录）内；用于决定嵌入视频写相对还是绝对路径 */
+    isInside: (dir, target) => invoke('file:isInside', dir, target),
+    /** 绝对路径 → 写进 Markdown 的路径（文档目录内相对、目录外绝对；永不复制文件） */
+    pathForDoc: (docPath, absolute) => invoke('file:pathForDoc', docPath, absolute),
   },
   dialog: {
     openFolder: () => invoke('dialog:openFolder'),
@@ -78,6 +97,7 @@ contextBridge.exposeInMainWorld('weft', {
     readTree: (root, maxDepth, remember) => invoke('fs:readTree', root, maxDepth, remember),
     readFile: (file) => invoke('fs:readFile', file),
     imageInfo: (file) => invoke('fs:imageInfo', file),
+    videoInfo: (file) => invoke('fs:videoInfo', file),
     writeFile: (file, content) => invoke('fs:writeFile', file, content),
     createFile: (file, content) => invoke('fs:createFile', file, content),
     createFolder: (dir) => invoke('fs:createFolder', dir),

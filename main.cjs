@@ -1,11 +1,35 @@
 'use strict'
 
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu, nativeTheme, clipboard, Tray, nativeImage } = require('electron')
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, nativeTheme, clipboard, Tray, nativeImage, protocol } = require('electron')
 const path = require('node:path')
 const fs = require('node:fs')
 const fsp = require('node:fs/promises')
 const os = require('node:os')
+const { Readable } = require('node:stream')
 const { execFile } = require('node:child_process')
+
+/**
+ * 视频查看器的流式协议。必须在 app ready 之前注册为特权协议：
+ * standard —— 有正常 origin，后续 Range 请求才不会被当成跨源；
+ * stream —— <video> 按流式响应读取，而不是整段缓冲；
+ * secure / supportFetchAPI —— 方便渲染层 fetch 与调试。
+ * CSP（index.html 的 media-src）里要放行 m-media:。
+ */
+const MEDIA_SCHEME = 'm-media'
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: MEDIA_SCHEME,
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true,
+      // 渲染层需要用 canvas 给视频抽封面帧（getImageData / toDataURL），
+      // 不标 corsEnabled 会被判成跨源污染（SecurityError）。
+      corsEnabled: true,
+    },
+  },
+])
 /** 截图模块很大，延到首次使用再载入主进程，缩短冷启动 */
 let captureModule
 function capture() {
@@ -114,7 +138,19 @@ const OPENABLE_EXT = new Set([...MD_EXT, ...CODE_EXT])
 /** 图片文件：在 M 里以只读图片查看器打开（不是 CodeMirror 源码） */
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg', '.ico', '.avif'])
 
-const VIEWABLE_EXT = new Set([...OPENABLE_EXT, ...IMAGE_EXT])
+/** 视频文件：只读视频查看器打开。与 src/lib/file-kinds.ts 的 VIDEO_EXT 保持一致 */
+const VIDEO_EXT = new Set(['.mp4', '.m4v', '.webm', '.mov', '.ogv'])
+
+/** 扩展名 → video MIME（m-media 协议响应头用） */
+const VIDEO_MIME = {
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
+  '.ogv': 'video/ogg',
+}
+
+const VIEWABLE_EXT = new Set([...OPENABLE_EXT, ...IMAGE_EXT, ...VIDEO_EXT])
 
 function isOpenableFile(fileName) {
   if (VIEWABLE_EXT.has(path.extname(fileName).toLowerCase())) {
@@ -129,6 +165,107 @@ function guardImagePath(target) {
   const resolved = path.resolve(target)
   if (!IMAGE_EXT.has(path.extname(resolved).toLowerCase())) throw new Error('不是支持的图片文件')
   return resolved
+}
+
+/** 校验视频绝对路径：只允许白名单里的视频扩展名 */
+function guardVideoPath(target) {
+  if (typeof target !== 'string' || target.length === 0) throw new Error('Invalid path')
+  const resolved = path.resolve(target)
+  if (!VIDEO_EXT.has(path.extname(resolved).toLowerCase())) throw new Error('不是支持的视频文件')
+  return resolved
+}
+
+/**
+ * 解析 Range 头（只支持单段 bytes，多段退化为整文件）。
+ * 返回 null 表示没带 Range / 不认识的写法；'unsatisfiable' 表示 416；否则 { start, end } 闭区间。
+ */
+function parseByteRange(header, size) {
+  if (!header) return null
+  const match = /^\s*bytes\s*=\s*(\d*)\s*-\s*(\d*)\s*$/i.exec(String(header))
+  if (!match) return null
+  const [, a, b] = match
+  if (a === '' && b === '') return null
+  if (size === 0) return 'unsatisfiable'
+  let start
+  let end
+  if (a === '') {
+    const suffix = Number(b)
+    if (!Number.isFinite(suffix) || suffix <= 0) return 'unsatisfiable'
+    start = Math.max(0, size - suffix)
+    end = size - 1
+  } else {
+    start = Number(a)
+    end = b === '' ? size - 1 : Math.min(Number(b), size - 1)
+    if (!Number.isFinite(start) || start >= size || end < start) return 'unsatisfiable'
+  }
+  return { start, end }
+}
+
+/**
+ * m-media://<absolute-path> 的请求处理。
+ * Chromium 的媒体栈靠 Range/206 判断视频是否可随机访问：file:// 或 net.fetch(file://) 会返回
+ * 不带 Content-Length / Accept-Ranges 的 200，video.seekable 恒为 [0, 0]，拖进度条弹回起点。
+ * 所以这里手写 200 / 206 / 416，用 fs.createReadStream 按区间流式返回。
+ * 渲染层请求形如 m-media://file/D%3A/a/b.mp4（见 src/lib/video-media.ts）。
+ */
+async function handleMediaRequest(request) {
+  let file
+  try {
+    // CORS 预检：渲染层带 crossOrigin 的抽帧 / fetch 会先发 OPTIONS
+    if (String(request.method || '').toUpperCase() === 'OPTIONS') {
+      return new Response(null, {
+        status: 204,
+        headers: {
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+          'Access-Control-Allow-Headers': 'Range',
+          'Access-Control-Max-Age': '600',
+        },
+      })
+    }
+    const url = new URL(request.url)
+    const raw = decodeURIComponent(url.pathname.slice(1))
+    // 渲染层统一发 m-media://file/<编码后的绝对路径>：host 固定为 file，路径全在 pathname 里，
+    // 避免 Windows 盘符被标准 scheme 拆成 host（m-media://D:/a.mp4 → host 'd'）后丢盘符。
+    if (url.host !== 'file') throw new Error('Forbidden')
+    file = raw
+    file = guardVideoPath(file)
+  } catch (error) {
+    return new Response(String(error?.message || 'Forbidden'), { status: 403 })
+  }
+  let stat
+  try {
+    stat = await fsp.stat(file)
+  } catch {
+    return new Response('Not found', { status: 404 })
+  }
+  if (!stat.isFile()) return new Response('Not found', { status: 404 })
+  const size = stat.size
+  const baseHeaders = {
+    'Content-Type': VIDEO_MIME[path.extname(file).toLowerCase()] || 'application/octet-stream',
+    'Accept-Ranges': 'bytes',
+    'Cache-Control': 'no-store',
+    // 允许渲染层抽帧读像素（配合 privileges.corsEnabled）
+    'Access-Control-Allow-Origin': '*',
+  }
+  const isHead = String(request.method || 'GET').toUpperCase() === 'HEAD'
+  const range = parseByteRange(request.headers.get('range'), size)
+  if (range === 'unsatisfiable') {
+    return new Response(null, { status: 416, headers: { ...baseHeaders, 'Content-Range': `bytes */${size}` } })
+  }
+  if (!range) {
+    const headers = { ...baseHeaders, 'Content-Length': String(size) }
+    if (isHead || size === 0) return new Response(null, { status: 200, headers })
+    return new Response(Readable.toWeb(fs.createReadStream(file)), { status: 200, headers })
+  }
+  const { start, end } = range
+  const headers = {
+    ...baseHeaders,
+    'Content-Length': String(end - start + 1),
+    'Content-Range': `bytes ${start}-${end}/${size}`,
+  }
+  if (isHead) return new Response(null, { status: 206, headers })
+  return new Response(Readable.toWeb(fs.createReadStream(file, { start, end })), { status: 206, headers })
 }
 
 /**
@@ -328,8 +465,11 @@ async function walkFiles(root, limit = 4000) {
       if (entry.name.startsWith('.')) continue
       if (entry.isDirectory()) {
         if (!IGNORED_DIRS.has(entry.name)) stack.push(path.join(dir, entry.name))
-      } else if (entry.isFile() && (VIEWABLE_EXT.has(path.extname(entry.name).toLowerCase()) || isOpenableFile(entry.name))) {
-        out.push(path.join(dir, entry.name))
+      } else if (entry.isFile()) {
+        const ext = path.extname(entry.name).toLowerCase()
+        // 图片 / 视频是二进制，搜索按 UTF-8 读只会白耗 IO（大视频还会拖慢整次搜索）
+        if (IMAGE_EXT.has(ext) || VIDEO_EXT.has(ext)) continue
+        if (VIEWABLE_EXT.has(ext) || isOpenableFile(entry.name)) out.push(path.join(dir, entry.name))
       }
     }
   }
@@ -641,6 +781,10 @@ function registerIpc() {
   // 渲染层右键菜单读剪贴板：浏览器里 navigator.clipboard.readText 会被权限直接拒绝，
   // Electron 走主进程的 clipboard 模块最稳
   ipcMain.handle('clipboard:readText', () => clipboard.readText())
+  ipcMain.handle('clipboard:writeText', (_e, text) => {
+    clipboard.writeText(String(text ?? ''))
+    return true
+  })
 
   ipcMain.handle('dialog:openFolder', async (event) => {
     const settings = await readSettings()
@@ -670,6 +814,7 @@ function registerIpc() {
         { name: '支持的文件', extensions: [...VIEWABLE_EXT].map((ext) => ext.slice(1)) },
         { name: 'Markdown', extensions: ['md', 'markdown', 'mdx', 'mdown', 'mkd', 'txt'] },
         { name: '图片', extensions: [...IMAGE_EXT].map((ext) => ext.slice(1)) },
+        { name: '视频', extensions: [...VIDEO_EXT].map((ext) => ext.slice(1)) },
         { name: '所有文件', extensions: ['*'] },
       ],
     })
@@ -709,6 +854,12 @@ function registerIpc() {
       if (!stat.isFile()) throw new Error('文件不存在')
       return { path: target, content: '', mtime: stat.mtimeMs, image: true }
     }
+    // 视频同理：只回 stat，查看器走 m-media:// 流式读取，绝不把整段视频读进内存
+    if (VIDEO_EXT.has(path.extname(target).toLowerCase())) {
+      const stat = await fsp.stat(target)
+      if (!stat.isFile()) throw new Error('文件不存在')
+      return { path: target, content: '', mtime: stat.mtimeMs, video: true }
+    }
     const [content, stat] = await Promise.all([
       fsp.readFile(target, 'utf8'),
       fsp.stat(target),
@@ -722,6 +873,37 @@ function registerIpc() {
     const stat = await fsp.stat(target)
     if (!stat.isFile()) throw new Error('文件不存在')
     return { path: target, size: stat.size, mtime: stat.mtimeMs }
+  })
+
+  /** 视频查看器用：确认文件存在、是视频，并带回大小/修改时间 */
+  ipcMain.handle('fs:videoInfo', async (_e, file) => {
+    const target = guardVideoPath(file)
+    const stat = await fsp.stat(target)
+    if (!stat.isFile()) throw new Error('文件不存在')
+    return { path: target, size: stat.size, mtime: stat.mtimeMs }
+  })
+
+  /**
+   * 嵌入视频的路径落盘策略：不复制文件，能相对就相对、不能相对就绝对。
+   * - 目标文件位于「文档所在目录」（或其子目录）内 → 相对路径（如 assets/demo.mp4、../media/x.mp4）
+   * - 跨盘符、目录外（桌面 / 下载 / 其他盘）→ 绝对路径（统一正斜杠）
+   * 用 path.relative 的 .. 前缀判断是否跨出文档目录，跨盘符时 Windows 会直接返回绝对路径。
+   */
+  ipcMain.handle('file:isInside', async (_e, dir, target) => {
+    const d = guardPath(dir)
+    const t = guardPath(target)
+    const rel = path.relative(d, t)
+    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
+  })
+
+  ipcMain.handle('file:pathForDoc', async (_e, docPath, absolute) => {
+    const doc = guardPath(docPath)
+    const file = guardPath(absolute)
+    const docDir = path.dirname(doc)
+    const rel = path.relative(docDir, file)
+    const isInside = rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
+    if (isInside) return rel.split(path.sep).join('/')
+    return file.split(path.sep).join('/')
   })
 
   ipcMain.handle('fs:writeFile', async (_e, file, content) => {
@@ -1056,6 +1238,7 @@ if (!gotLock) {
     // （否则从 win-unpacked 直接启动时 AUMID 退回 exe 路径，任务栏分组和标题/图标对不上）
     if (process.platform === 'win32') app.setAppUserModelId('com.miao.m')
     Menu.setApplicationMenu(null)
+    protocol.handle(MEDIA_SCHEME, handleMediaRequest)
     registerIpc()
     // 先把窗口立起来，托盘 / 迁移 / 开机自启这些都不该挡在首屏前面
     const windowReady = createWindow()

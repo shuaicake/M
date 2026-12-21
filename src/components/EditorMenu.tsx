@@ -40,6 +40,7 @@ export type EditorAction =
   | 'table'
   | 'hr'
   | 'image'
+  | 'video'
   | 'mermaid'
   | 'math-inline'
   | 'math-block'
@@ -130,6 +131,7 @@ const INSERT: ListItem[] = [
   { label: '分割线', action: 'hr' },
   { label: '表格', action: 'table' },
   { label: '图片', action: 'image' },
+  { label: '视频', action: 'video' },
   { label: '行内公式', action: 'math-inline' },
   { label: '公式块', action: 'math-block' },
   { label: '流程图', action: 'mermaid' },
