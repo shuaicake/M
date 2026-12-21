@@ -64,18 +64,19 @@ type Phase = 'idle' | 'missing'
 function joinPath(dir: string, relative: string) {
   const parts = `${dir}/${relative}`.split(/[\\/]/)
   const stack: string[] = []
-  parts.forEach((part, index) => {
-    if (!part && index === 0) {
+  for (let index = 0; index < parts.length; index += 1) {
+    const segment = parts[index]
+    if (index === 0 && !segment) {
       stack.push('')
-      return
+      continue
     }
-    if (part === '.' || part === '') return
-    if (part === '..') {
+    if (!segment || segment === '.') continue
+    if (segment === '..') {
       stack.pop()
-      return
+      continue
     }
-    stack.push(part)
-  })
+    stack.push(segment)
+  }
   return stack.join('/')
 }
 
@@ -132,7 +133,8 @@ function srcProblem(value: string): string | null {
 /** 粘贴整段 Markdown `![名字](链接)` 时自动拆成名字 / 链接两个输入框的值 */
 function parseMarkdownVideo(text: string): { caption: string; src: string } | null {
   const value = text.trim()
-  const match = /^!\[((?:\\.|[^\]])*)\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)$/.exec(value)
+  // 名字部分用「转义字符 | 非 ] 非 \」的线性分组：两个分支首字符不重叠，避免回溯
+  const match = /^!\[((?:\\[\s\S]|[^\]\\])*)\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)$/.exec(value)
   if (!match) return null
   const src = (match[2] || match[3] || '').trim()
   if (!src) return null
