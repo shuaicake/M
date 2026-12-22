@@ -22,6 +22,9 @@ export type IconName =
   | 'download'
   | 'pdf'
   | 'html'
+  | 'docx'
+  | 'md'
+  | 'text'
   | 'close'
   | 'minimize'
   | 'maximize'
@@ -143,14 +146,43 @@ const paths: Record<IconName, JSX.Element> = {
   download: <path d="M12 4v10m0 0 4-4m-4 4-4-4M4.5 17.5v1a1.5 1.5 0 0 0 1.5 1.5h12a1.5 1.5 0 0 0 1.5-1.5v-1" />,
   pdf: (
     <>
-      <path d="M6 3.5h7l5 5V20a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1z" />
-      <path d="M13 3.5V9h5M8 14h1.5a1.5 1.5 0 0 1 0 3H8zm0 0v5M13 14v5h1a2 2 0 0 0 2-2v-1a2 2 0 0 0-2-2z" />
+      <path d="M7 2.8h6.6l4.6 4.6V20a1.2 1.2 0 0 1-1.2 1.2H7A1.2 1.2 0 0 1 5.8 20V4A1.2 1.2 0 0 1 7 2.8z" fill="currentColor" opacity="0.1" />
+      <path d="M7 2.8h6.6l4.6 4.6V20a1.2 1.2 0 0 1-1.2 1.2H7A1.2 1.2 0 0 1 5.8 20V4A1.2 1.2 0 0 1 7 2.8z" />
+      <path d="M13.4 2.8v4.8h4.8" />
+      <path d="M8.4 19.4v-4.6h1.2a1.6 1.6 0 0 1 0 3.2H8.4zm0 0v2.2" strokeWidth="1.8" />
+      <path d="M13 14.8h1.1a2.3 2.3 0 0 1 0 4.6H13zm0 0v4.6" strokeWidth="1.8" />
+    </>
+  ),
+  docx: (
+    <>
+      <rect x="3" y="3.2" width="18" height="17.6" rx="2.4" fill="currentColor" opacity="0.1" />
+      <rect x="3" y="3.2" width="18" height="17.6" rx="2.4" />
+      <path d="M5.4 8.6l2.1 7.2 2.2-5.4 2.2 5.4 2.1-7.2" strokeWidth="2" />
+      <path d="M15.4 12.8h1.4M15.4 16h1.4" strokeWidth="2" />
     </>
   ),
   html: (
     <>
-      <path d="M6 3.5h7l5 5V20a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1z" />
-      <path d="M13 3.5V9h5M8.5 13.5 7 15.5l1.5 2M12.5 13.5 14 15.5l-1.5 2" />
+      <path d="M7 2.8h6.6l4.6 4.6V20a1.2 1.2 0 0 1-1.2 1.2H7A1.2 1.2 0 0 1 5.8 20V4A1.2 1.2 0 0 1 7 2.8z" fill="currentColor" opacity="0.1" />
+      <path d="M7 2.8h6.6l4.6 4.6V20a1.2 1.2 0 0 1-1.2 1.2H7A1.2 1.2 0 0 1 5.8 20V4A1.2 1.2 0 0 1 7 2.8z" />
+      <path d="M13.4 2.8v4.8h4.8" />
+      <path d="M9.6 14.4 7.8 16.4l1.8 2M14.4 14.4l1.8 2-1.8 2M12.9 13.6l-1.2 5.6" strokeWidth="1.8" />
+    </>
+  ),
+  md: (
+    <>
+      <path d="M7 2.8h6.6l4.6 4.6V20a1.2 1.2 0 0 1-1.2 1.2H7A1.2 1.2 0 0 1 5.8 20V4A1.2 1.2 0 0 1 7 2.8z" fill="currentColor" opacity="0.1" />
+      <path d="M7 2.8h6.6l4.6 4.6V20a1.2 1.2 0 0 1-1.2 1.2H7A1.2 1.2 0 0 1 5.8 20V4A1.2 1.2 0 0 1 7 2.8z" />
+      <path d="M13.4 2.8v4.8h4.8" />
+      <path d="M5.6 19.6v-6l2.6 3.4 2.6-3.4v6M11.6 13.6v5.8h2.6" strokeWidth="2" fill="none" />
+    </>
+  ),
+  text: (
+    <>
+      <path d="M7 2.8h6.6l4.6 4.6V20a1.2 1.2 0 0 1-1.2 1.2H7A1.2 1.2 0 0 1 5.8 20V4A1.2 1.2 0 0 1 7 2.8z" fill="currentColor" opacity="0.1" />
+      <path d="M7 2.8h6.6l4.6 4.6V20a1.2 1.2 0 0 1-1.2 1.2H7A1.2 1.2 0 0 1 5.8 20V4A1.2 1.2 0 0 1 7 2.8z" />
+      <path d="M13.4 2.8v4.8h4.8" />
+      <path d="M9 13h6M9 16.2h4.6M9 19.4h2.8" strokeWidth="2" />
     </>
   ),
   close: <path d="m6 6 12 12M18 6 6 18" />,

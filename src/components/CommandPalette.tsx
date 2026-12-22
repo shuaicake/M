@@ -127,11 +127,11 @@ function Palette({ mode, onClose }: { mode: 'commands' | 'quickopen' | 'recent';
       {
         id: 'export-pdf',
         label: '导出 PDF',
-        hint: 'Ctrl+Shift+E',
         icon: 'pdf',
         group: '导出',
         run: () => {
-          if (!active) return
+          if (!active || active.kind !== 'markdown') return
+          state.showToast('正在导出 PDF…')
           void loadExport()
             .then(({ exportPdf }) =>
               exportPdf(
@@ -140,18 +140,22 @@ function Palette({ mode, onClose }: { mode: 'commands' | 'quickopen' | 'recent';
                 active.path.startsWith('weft://') ? null : active.path
               )
             )
-            .then((target) => {
-              if (target) state.showToast('PDF 已导出')
+            .then((result) => {
+              if (result) state.showToast(`已导出 ${result.fileName}`)
+            })
+            .catch((error) => {
+              state.showToast(error instanceof Error ? error.message : 'PDF 导出失败', 'error')
             })
         },
       },
       {
         id: 'export-html',
-        label: '导出 HTML',
+        label: '导出 HTML 文档',
         icon: 'html',
         group: '导出',
         run: () => {
-          if (!active) return
+          if (!active || active.kind !== 'markdown') return
+          state.showToast('正在导出 HTML…')
           void loadExport()
             .then(({ exportHtml }) =>
               exportHtml(
@@ -160,8 +164,35 @@ function Palette({ mode, onClose }: { mode: 'commands' | 'quickopen' | 'recent';
                 active.path.startsWith('weft://') ? null : active.path
               )
             )
-            .then((target) => {
-              if (target) state.showToast('HTML 已导出')
+            .then((result) => {
+              if (result) state.showToast(`已导出 ${result.fileName}`)
+            })
+            .catch((error) => {
+              state.showToast(error instanceof Error ? error.message : 'HTML 导出失败', 'error')
+            })
+        },
+      },
+      {
+        id: 'export-docx',
+        label: '导出 Word 文档',
+        icon: 'docx',
+        group: '导出',
+        run: () => {
+          if (!active || active.kind !== 'markdown') return
+          state.showToast('正在导出 Word…')
+          void loadExport()
+            .then(({ exportWord }) =>
+              exportWord(
+                active.content,
+                active.name,
+                active.path.startsWith('weft://') ? null : active.path
+              )
+            )
+            .then((result) => {
+              if (result) state.showToast(`已导出 ${result.fileName}`)
+            })
+            .catch((error) => {
+              state.showToast(error instanceof Error ? error.message : 'Word 导出失败', 'error')
             })
         },
       },

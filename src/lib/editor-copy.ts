@@ -2551,6 +2551,16 @@ function syncBlocksNow(view: ProseView, host: HTMLElement) {
         on = rangesIntersect(from, to, range.from, range.to)
       }
     }
+    // 图片块默认不参与整块染色：单击图片是 ProseMirror 的 NodeSelection（范围恰好
+    // 等于整块），鼠标按下也会落一个折叠 TextSelection 在块上——这两种都不是「选文字」，
+    // 不该整块染成 .weft-range-sel（用户说的「点一下图片变绿背景」）。
+    // 只有真正在拖选（live/held，即指针正拖着）或 Ctrl+A 全选（AllSelection）时，
+    // 图片块才随选区一起整块染色。
+    if (on && el.classList.contains('milkdown-image-block')) {
+      const dragging = !!live || !!held
+      const all = view.state.selection instanceof AllSelection
+      if (!dragging && !all) on = false
+    }
     if (!on) return
 
     engaged.add(el)

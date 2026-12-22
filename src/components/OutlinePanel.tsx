@@ -36,10 +36,18 @@ export function OutlinePanel({ collapsed, setCollapsed }: Props) {
 
   useEffect(() => {
     if (!activeHeadingId) return
-    const row = outlineRef.current?.querySelector<HTMLElement>(
+    const container = outlineRef.current
+    const row = container?.querySelector<HTMLElement>(
       `.outline__row[data-heading-id="${CSS.escape(activeHeadingId)}"]`
     )
-    row?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    // 只滚侧栏目录自身：scrollIntoView 会连带滚动所有祖先/可滚动容器，
+    // 正文滚动区（.editor-scroll）也在其中，会导致点一下图片、目录高亮一变
+    // 就把正文滚到别的位置（用户看到的「点击后跳走」）。
+    if (!container || !row) return
+    const box = container.getBoundingClientRect()
+    const r = row.getBoundingClientRect()
+    if (r.top < box.top) container.scrollTop -= box.top - r.top + 8
+    else if (r.bottom > box.bottom) container.scrollTop += r.bottom - box.bottom + 8
   }, [activeHeadingId])
 
   if (!activePath) {
@@ -78,6 +86,13 @@ export function OutlinePanel({ collapsed, setCollapsed }: Props) {
             data-level={node.heading.level}
             data-heading-id={node.heading.id}
             style={{ paddingLeft: 2 + depth * 12 }}
+            onClick={(event) => {
+              // 整行可点：点在文字右侧的空白处也要能跳转（原来只有文字按钮响应）。
+              // 折叠箭头是独立开关、左侧的圆点只是装饰，两者都不触发跳转。
+              // 只有折叠箭头是独立开关；圆点是行的装饰，也算整行的一部分，点它同样跳转
+              if ((event.target as HTMLElement).closest('.outline__chevron')) return
+              jump(node.heading)
+            }}
           >
             {hasChildren ? (
               <button
@@ -90,7 +105,16 @@ export function OutlinePanel({ collapsed, setCollapsed }: Props) {
             ) : (
               <span className="outline__dot" />
             )}
-            <button className="outline__label" title={node.heading.text} onClick={() => jump(node.heading)}>
+            <button
+              type="button"
+              className="outline__label"
+              title={node.heading.text}
+              onClick={(event) => {
+                // 行本身也绑了 click，这里阻止冒泡避免跳两次
+                event.stopPropagation()
+                jump(node.heading)
+              }}
+            >
               {node.heading.text || '未命名标题'}
             </button>
           </div>

@@ -610,21 +610,6 @@ export default function App() {
         return
       }
 
-      if (event.code === 'KeyE' && event.shiftKey) {
-        event.preventDefault()
-        if (!activeDoc) return
-        void import('./lib/export').then(({ exportPdf }) =>
-          exportPdf(
-            activeDoc.name,
-            activeDoc.content,
-            activeDoc.path.startsWith('weft://') ? null : activeDoc.path
-          )
-        ).then((target) => {
-          if (target) state.showToast('PDF 已导出')
-        })
-        return
-      }
-
       if (matchesAction(state.settings, event, 'projectSearch')) {
         event.preventDefault()
         useWeft.setState({ sidebarTab: 'search', sidebarOpen: true })

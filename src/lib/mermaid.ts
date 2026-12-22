@@ -145,6 +145,14 @@ function normalize(code: string) {
 
 const visualInnerCache = new Map<string, string>()
 
+/**
+ * 记录每张图「渲染完成后的容器高度」。
+ * 重新打开文档时，mermaid 要等异步渲染（~0.4s）；这段时间里块只有 loading 壳的 80px，
+ * 完成瞬间高度跳到 250~350px，下方内容整体被顶下去（用户看到的「抖动」）。
+ * 拿到上次的高度后，loading 阶段就先把块撑到那个高度，完成时高度不再变化。
+ */
+const visualHeightCache = new Map<string, number>()
+
 function visualCacheKey(kind: VisualBlockKind, source: string) {
   return `${kind}:${normalize(source)}`
 }
@@ -156,6 +164,28 @@ function rememberVisualInner(kind: VisualBlockKind, source: string, innerHtml: s
 
 function peekVisualInner(kind: VisualBlockKind, source: string) {
   return visualInnerCache.get(visualCacheKey(kind, source)) ?? null
+}
+
+function rememberVisualHeight(kind: VisualBlockKind, source: string, element: HTMLElement) {
+  const key = visualCacheKey(kind, source)
+  const last = visualHeightCache.get(key) ?? 0
+  const current = Math.round(element.getBoundingClientRect().height)
+  if (current > 0) visualHeightCache.set(key, current)
+  else if (last > 0) visualHeightCache.set(key, last)
+}
+
+function peekVisualHeight(kind: VisualBlockKind, source: string) {
+  return visualHeightCache.get(visualCacheKey(kind, source)) ?? null
+}
+
+/** 没有缓存时的兜底高度：单行 loading 壳 + 一点余量，避免完全塌陷 */
+const VISUAL_LOADING_FALLBACK_HEIGHT = 160
+
+/** loading 阶段把容器撑到上次完成高度：完成时高度不再跳 */
+function holdVisualHeight(element: HTMLElement, kind: VisualBlockKind, source: string) {
+  const cached = peekVisualHeight(kind, source)
+  const height = cached ?? VISUAL_LOADING_FALLBACK_HEIGHT
+  if (height > 0) element.style.minHeight = `${height}px`
 }
 
 function markScrollMapAfterVisualPaint(element: HTMLElement) {
@@ -1234,6 +1264,9 @@ function paint(element: HTMLElement, theme: ResolvedTheme) {
   element.dataset.rendered = stamp
   element.dataset.state = 'loading'
   element.classList.add('is-loading')
+  // loading 期间先把块撑到上次渲染完成的高度：完成瞬间高度不再从 80px 跳到 250px，
+  // 下方内容不会被顶下去（打开文档时的「抖动」）。
+  holdVisualHeight(element, 'mermaid', source)
   renderMermaid(source).then(({ svg, error }) => {
     if (!element.isConnected) return
     if (error) {
@@ -1255,6 +1288,11 @@ function paint(element: HTMLElement, theme: ResolvedTheme) {
       const svgEl = element.querySelector('svg')
       if (svgEl instanceof SVGSVGElement) ensureMermaidPreviewFit(element)
       buildToolbar(element, source, () => element.querySelector('svg')?.outerHTML ?? '')
+      // 真图已经按 fit 后的自然高度撑开，去掉 loading 阶段的临时高度，
+      // 否则 min-height 会把容器顶得比图高，下面多出一截空白
+      element.style.minHeight = ''
+      // 等 fit 后的高度稳定下来再记，供下次打开文档时 loading 阶段预占
+      window.requestAnimationFrame(() => rememberVisualHeight('mermaid', source, element))
       markScrollMapAfterVisualPaint(element)
     }
     element.title = element.dataset.state === 'ready' ? '双击图形编辑源码' : ''

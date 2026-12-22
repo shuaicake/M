@@ -51,6 +51,8 @@ export function ImageViewer({ path, name, active = true }: Props) {
   const viewportRef = useRef<HTMLDivElement>(null)
   const imgRef = useRef<HTMLImageElement>(null)
   const zoomLabelRef = useRef<HTMLSpanElement>(null)
+  const flipHRef = useRef<HTMLButtonElement>(null)
+  const flipVRef = useRef<HTMLButtonElement>(null)
   const controllerRef = useRef<ImagePanZoomHandle | null>(null)
 
   const loadInfo = useCallback(async () => {
@@ -90,6 +92,16 @@ export function ImageViewer({ path, name, active = true }: Props) {
         void bridge.fs.showInFolder(path)
       },
       onDoubleClick: () => controllerRef.current?.toggleActual(),
+      onTransform: (t) => {
+        if (flipHRef.current) {
+          flipHRef.current.classList.toggle('is-active', t.flipH)
+          flipHRef.current.setAttribute('aria-pressed', String(t.flipH))
+        }
+        if (flipVRef.current) {
+          flipVRef.current.classList.toggle('is-active', t.flipV)
+          flipVRef.current.setAttribute('aria-pressed', String(t.flipV))
+        }
+      },
     })
     controllerRef.current = handle
     return () => {
@@ -192,13 +204,44 @@ export function ImageViewer({ path, name, active = true }: Props) {
             +
           </button>
         </div>
-        <button
-          type="button"
-          className="weft-lightbox__chip"
-          onClick={() => controllerRef.current?.reset()}
-        >
-          适应窗口
-        </button>
+        <div className="weft-lightbox__transform" role="group" aria-label="旋转与镜像">
+          <button
+            type="button"
+            className="weft-lightbox__chip"
+            title="向左旋转 90°"
+            onClick={() => controllerRef.current?.rotate(-1)}
+          >
+            左旋
+          </button>
+          <button
+            type="button"
+            className="weft-lightbox__chip"
+            title="向右旋转 90°"
+            onClick={() => controllerRef.current?.rotate(1)}
+          >
+            右旋
+          </button>
+          <button
+            type="button"
+            ref={flipHRef}
+            className="weft-lightbox__chip"
+            title="水平镜像翻转"
+            aria-pressed="false"
+            onClick={() => controllerRef.current?.flipHorizontal()}
+          >
+            水平镜像
+          </button>
+          <button
+            type="button"
+            ref={flipVRef}
+            className="weft-lightbox__chip"
+            title="垂直镜像翻转"
+            aria-pressed="false"
+            onClick={() => controllerRef.current?.flipVertical()}
+          >
+            垂直镜像
+          </button>
+        </div>
         <button
           type="button"
           className="weft-lightbox__chip"

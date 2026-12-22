@@ -46,7 +46,6 @@ const MARKDOWN_SHORTCUTS: { keys: string; desc: string }[] = [
   { keys: 'Ctrl + /', desc: '代码块注释' },
   { keys: 'Ctrl + Enter', desc: '跳出代码块' },
   { keys: 'Ctrl + Shift + C', desc: '复制当前代码块' },
-  { keys: 'Ctrl + Shift + E', desc: '导出 PDF' },
   { keys: 'Ctrl + Shift + F', desc: '在文件夹里搜索' },
   { keys: 'Ctrl + = / -', desc: '放大 / 缩小字号' },
 ]

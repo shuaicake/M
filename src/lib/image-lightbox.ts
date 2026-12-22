@@ -33,7 +33,12 @@ export function openImageLightbox(src: string, options?: ImageLightboxOptions) {
           <span class="weft-lightbox__zoom">100%</span>
           <button type="button" data-act="in" title="放大" aria-label="放大">+</button>
         </div>
-        <button type="button" data-act="reset" class="weft-lightbox__chip">适应窗口</button>
+        <div class="weft-lightbox__transform" role="group" aria-label="旋转与镜像">
+          <button type="button" data-act="rot-left" class="weft-lightbox__chip" title="向左旋转 90°">左旋</button>
+          <button type="button" data-act="rot-right" class="weft-lightbox__chip" title="向右旋转 90°">右旋</button>
+          <button type="button" data-act="flip-h" class="weft-lightbox__chip" title="水平镜像翻转" aria-pressed="false">水平镜像</button>
+          <button type="button" data-act="flip-v" class="weft-lightbox__chip" title="垂直镜像翻转" aria-pressed="false">垂直镜像</button>
+        </div>
         <p class="weft-lightbox__hint">
           <span data-hint="zoom"><kbd>滚轮</kbd>缩放</span>
           <span data-hint="ctrl"><kbd>Ctrl</kbd>+滚轮上下</span>
@@ -82,18 +87,39 @@ export function openImageLightbox(src: string, options?: ImageLightboxOptions) {
     }
     if ((event.ctrlKey || event.metaKey) && event.key === '0') {
       event.preventDefault()
-      controller?.reset()
+      resetAll()
     }
   }
 
   activeDispose = dispose
 
+  const syncMirrorButtons = (flipH: boolean, flipV: boolean) => {
+    const h = overlay.querySelector<HTMLButtonElement>('[data-act="flip-h"]')
+    const v = overlay.querySelector<HTMLButtonElement>('[data-act="flip-v"]')
+    if (h) {
+      h.classList.toggle('is-active', flipH)
+      h.setAttribute('aria-pressed', String(flipH))
+    }
+    if (v) {
+      v.classList.toggle('is-active', flipV)
+      v.setAttribute('aria-pressed', String(flipV))
+    }
+  }
+
+  /** 复位是「视角复位」：旋转/镜像也一起还原，按钮高亮同步清掉 */
+  const resetAll = () => {
+    controller?.reset()
+    syncMirrorButtons(false, false)
+  }
   overlay.addEventListener('click', (event) => {
     const act = (event.target as HTMLElement).closest<HTMLElement>('[data-act]')?.dataset.act
     if (!act) return
     if (act === 'in') controller?.zoomIn()
     if (act === 'out') controller?.zoomOut()
-    if (act === 'reset') controller?.reset()
+    if (act === 'rot-left') controller?.rotate(-1)
+    if (act === 'rot-right') controller?.rotate(1)
+    if (act === 'flip-h') controller?.flipHorizontal()
+    if (act === 'flip-v') controller?.flipVertical()
     if (act === 'close') dispose()
   })
 
@@ -117,6 +143,7 @@ export function openImageLightbox(src: string, options?: ImageLightboxOptions) {
     },
     onReveal: options?.onReveal,
     onBlankClick: dispose,
-    onDoubleClick: () => controller?.reset(),
+    onDoubleClick: resetAll,
+    onTransform: (t) => syncMirrorButtons(t.flipH, t.flipV),
   })
 }

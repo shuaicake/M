@@ -134,7 +134,8 @@ function createMockBridge(): WeftBridge {
     dialog: {
       openFolder: async () => null,
       openFile: async () => [],
-      saveAs: async () => null,
+      // 浏览器预览没有系统另存对话框：直接返回一个文件名，由下面的 writeText / writeBase64 触发下载
+      saveAs: async (options) => options?.defaultPath || '未命名文档',
       pickDir: async () => null,
     },
     fs: {
@@ -203,15 +204,25 @@ function createMockBridge(): WeftBridge {
         window.print()
         return ''
       },
-      writeText: async (_filePath, content) => {
+      writeText: async (filePath, content) => {
         const blob = new Blob([content], { type: 'text/html;charset=utf-8' })
         const a = document.createElement('a')
         a.href = URL.createObjectURL(blob)
-        a.download = 'M导出.html'
+        a.download = filePath.split(/[\\/]/).pop() || 'M导出.html'
         a.click()
         return a.download
       },
-      writeBase64: async () => '',
+      writeBase64: async (filePath, base64) => {
+        const binary = atob(base64)
+        const bytes = new Uint8Array(binary.length)
+        for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
+        const blob = new Blob([bytes], { type: 'application/octet-stream' })
+        const a = document.createElement('a')
+        a.href = URL.createObjectURL(blob)
+        a.download = filePath.split(/[\\/]/).pop() || 'M导出.docx'
+        a.click()
+        return a.download
+      },
     },
     capture: {
       start: async () => false,

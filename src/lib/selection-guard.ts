@@ -44,6 +44,12 @@ function isEditorTextPointerTarget(target: Element) {
   if (target.closest('button, .tools, .copy-button, .language-button, .weft-code-toggle')) {
     return false
   }
+  // 图片块是原子块：按住图片本体不算「正文拖选起手」，否则单击会被当成拖选起手，
+  // 直接给整块染上 .weft-range-sel（用户看到的「点一下图片变绿背景」）。
+  // 从正文拖选、擦过图片块时仍由跨块选区逻辑照常整块染色（那条路径不经过这里）。
+  // 图注输入框等仍按正常文本处理。
+  const imageBlock = target.closest('.milkdown-image-block')
+  if (imageBlock && !target.closest('input, textarea')) return false
   if (target.closest('.cm-line, .cm-content')) return true
   if (target.closest('.ProseMirror')) return true
   return false
