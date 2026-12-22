@@ -1,7 +1,7 @@
 {
   "name": "m",
   "productName": "M",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "M — 写作、流程图与截图一体的桌面工具",
   "main": "main.cjs",
   "author": "shuaicake",
@@ -24,7 +24,8 @@
     "probe:cmout": "node scripts/cm-out-probe.cjs",
     "probe:video": "node scripts/video-probe.cjs",
     "probe:embed": "node scripts/embed-probe.cjs",
-    "probe:remote": "node scripts/remote-video-probe.cjs"
+    "probe:remote": "node scripts/remote-video-probe.cjs",
+    "probe:export": "node scripts/export-probe.cjs"
   },
   "dependencies": {
     "uiohook-napi": "^1.5.4"
@@ -43,6 +44,7 @@
     "codemirror": "^6.0.1",
     "concurrently": "^9.1.0",
     "cross-env": "^7.0.3",
+    "docx": "^9.19.0",
     "electron": "^45.3.1",
     "electron-builder": "^26.18.0",
     "highlight.js": "^11.11.1",

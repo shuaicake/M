@@ -1246,7 +1246,24 @@ export const useWeft = create<WeftState>((set, get) => ({
       row.classList.remove('is-flash')
       void row.offsetWidth
       row.classList.add('is-flash')
-      window.setTimeout(() => row.classList.remove('is-flash'), 1400)
+      // 与正文标题高亮同一套节奏：淡入 180ms → 保持 → 淡出 420ms（约 1.4s 总时长）
+      const total = 1400
+      const fadeIn = 180
+      const fadeOut = 420
+      try {
+        row.animate(
+          [
+            { opacity: 0 },
+            { opacity: 1, offset: fadeIn / total },
+            { opacity: 1, offset: 1 - fadeOut / total },
+            { opacity: 0 },
+          ],
+          { duration: total, easing: 'ease-out', fill: 'forwards' }
+        )
+      } catch {
+        /* WAAPI 不可用时退回 CSS 直接显示/disappear */
+      }
+      window.setTimeout(() => row.classList.remove('is-flash'), total)
     }
     window.setTimeout(settle, 0)
   },

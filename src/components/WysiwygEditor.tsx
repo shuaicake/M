@@ -203,6 +203,9 @@ import { mimeOf, readAsDataURL } from '../lib/image-data'
 import { activeEditorActions } from '../lib/prose-active-actions'
 import { TableIcon } from './TableIcon'
 
+/** 指针离开图片后，滚动静默再多保持这么久（PM 的 flush 是异步的，可能晚一拍） */
+const IMAGE_HOVER_LINGER_MS = 400
+
 interface Props {
   path: string
   markdown: string
@@ -250,6 +253,16 @@ export function WysiwygEditor({
 }: Props) {
   const hostRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
+  /**
+   * 指针是否正停在图片块上；`imageHoverUntilRef` 是「离开图片后」的 linger 截止时间。
+   * 鼠标移到图片上时 Crepe 会改 DOM，ProseMirror 的 DOMObserver 随后在异步 flush 里
+   * 把陈旧的 DOM 选区补成新选区并调用 scrollToSelection——正文里原本没有光标时
+   * （刚打开文件、焦点在侧栏）画面会突然滚到别处。这一步发生在 mousedown 之前，
+   * 所以只要指针在图片上（不管停多久）或刚离开 linger 未到，handleScrollToSelection
+   * 一律拦截。
+   */
+  const imageHoveringRef = useRef(false)
+  const imageHoverUntilRef = useRef(0)
   const editableRef = useRef(editable)
   editableRef.current = editable
   const pathRef = useRef(path)
@@ -1597,6 +1610,15 @@ export function WysiwygEditor({
           handleScrollToSelection: (editorView) => {
             if (isEditorPointerSelecting()) return true
             if (splitPaneRef.current) return true
+            // 指针停在图片上（或刚离开 linger 未到）：PM 的异步 flush 会补选区并滚过去，
+            // 直接拦掉。与「选区是图片节点」互为兜底，覆盖 hover 期间和点完之后两段。
+            if (imageHoveringRef.current || performance.now() < imageHoverUntilRef.current) return true
+            // 选区本身就是图片节点（单击图片产生的 NodeSelection）：图片是用户刚点中的，
+            // 必然已在视野里，不需要 PM 再补滚一次。
+            if (editorView.state.selection instanceof NodeSelection) {
+              const node = editorView.state.doc.nodeAt(editorView.state.selection.from)
+              if (node?.type.name === 'image-block') return true
+            }
             return prev.handleScrollToSelection?.(editorView) ?? false
           },
           handleDOMEvents: {
@@ -4015,6 +4037,94 @@ export function WysiwygEditor({
     }
     let suppressMathClick = false
     let suppressMathTimer = 0
+    /**
+     * 图片上方的「滚动静默窗口」。
+     * 实测：鼠标一移到图片上，Crepe 就会改 DOM（hover 态/工具条），ProseMirror 的
+     * MutationObserver 在随后的异步 flush 里把一个陈旧的 DOM 选区补成新选区，并调用
+     * scrollToSelection——正文里原本没有光标时（刚打开文件、焦点在侧栏），画面会
+     * 突然滚到别处。这一步发生在 mousedown 之前，所以拦截必须从 hover 就开始。
+     * 窗口期内 handleScrollToSelection 一律返回 true（不滚）。
+     *
+     * 另外图片块是原子节点（atom: true）：直接按在图片本体上时，浏览器默认行为会把
+     * 焦点/折叠选区落到图片后面的正文位置。这里接管按下：选中该图片节点（NodeSelection），
+     * 不让文本光标跑到别处；图注输入框、操作按钮仍交还默认行为。
+     * 注意不阻止 click —— 双击打开灯箱、Ctrl+单击定位等仍走 onClick / onDblClick。
+     */
+    /** 最近一次按下图片的时间：pointerout 紧跟 mousedown 时不算「离开图片」 */
+    let lastImagePressAt = 0
+    /**
+     * 进入图片：置位 hover 标记（不停过期，用「在不在图片上」判断）。
+     * 同时把 linger 截止时间往后推，覆盖「刚离开但 flush 还没跑完」的那一拍。
+     */
+    const armImageHoverGuard = () => {
+      imageHoveringRef.current = true
+      imageHoverUntilRef.current = performance.now() + IMAGE_HOVER_LINGER_MS
+    }
+    // 鼠标只是「经过」图片：pointerover/mouseover 在子元素之间移动时也会反复触发，
+    // 用 pointermove 兜住「指针停在图片上时 Crepe 又改了一次 DOM」的情况；
+    // 离开图片后由 pointerout 提前结束静默期，不影响之后别处的正常滚动。
+    const onImageHover = (event: Event) => {
+      const target = event.target as Node | null
+      if (!target) return
+      const el = target instanceof Element ? target : target.parentElement
+      if (el?.closest('.milkdown-image-block')) armImageHoverGuard()
+    }
+    const onImageLeave = (event: Event) => {
+      // 只处理「用户真的把指针移出图片」。pointerout 在点击瞬间也会触发（Crepe 改 DOM
+      // 导致命中目标变化），此时 relatedTarget 指向 ProseMirror 节点、buttons 还是 1，
+      // 但那不是离开：窗口必须继续有效，否则紧接着 PM 的 flush 又滚走。
+      const related = (event as MouseEvent).relatedTarget as Element | null
+      if (!related) return
+      if (related.closest('.milkdown-image-block')) return
+      const mouseDown = (event as MouseEvent).buttons !== 0
+      const recentlyPressed = performance.now() - lastImagePressAt < 600
+      if (mouseDown || recentlyPressed) return
+      // 真的离开了：立刻摘掉 hover 标记，只留 linger 给异步 flush 收尾
+      imageHoveringRef.current = false
+    }
+    const onImageMouseDown = (event: MouseEvent) => {
+      if (event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+      const target = event.target as HTMLElement | null
+      if (!target) return
+      const block = target.closest<HTMLElement>('.milkdown-image-block')
+      if (!block || !host.contains(block)) return
+      if (target.closest('input, textarea, button, .operation, .caption-input')) return
+      const view = crepeRef.current?.editor.ctx.get(editorViewCtx)
+      if (!view) return
+      lastImagePressAt = performance.now()
+      armImageHoverGuard()
+      try {
+        // 取块节点在文档里的起点（posAtDOM(block, 0) 返回的是块内起点，需要取块节点本身）
+        let pos: number | null = null
+        view.state.doc.descendants((node, p) => {
+          if (node.type.name !== 'image-block') return true
+          const dom = view.nodeDOM(p)
+          if (dom instanceof HTMLElement && (dom === block || dom.contains(block))) {
+            pos = p
+            return false
+          }
+          // 文档里有多张图时必须继续往下找，否则只有第一张能点中
+          return true
+        })
+        if (pos == null) return
+        event.preventDefault()
+        event.stopPropagation()
+        event.stopImmediatePropagation()
+        const already = view.state.selection instanceof NodeSelection && view.state.selection.from === pos
+        freezeProseSelectionSync(view)
+        try {
+          if (!already) {
+            // 不调用 scrollIntoView：保持当前滚动位置，否则在长文档里会把图片所在块重新滚进视野（视觉上像「跳走」）
+            view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, pos)))
+          }
+          view.dom.focus({ preventScroll: true })
+        } finally {
+          unfreezeProseSelectionSync()
+        }
+      } catch {
+        /* 坐标/索引解析失败时退回默认行为 */
+      }
+    }
     const onMathMouseDown = (event: MouseEvent) => {
       if (
         event.button !== 0 ||
@@ -4076,6 +4186,12 @@ export function WysiwygEditor({
       suppressMathClick = false
       window.clearTimeout(suppressMathTimer)
     }
+    host.addEventListener('mousedown', onImageMouseDown, true)
+    // hover 阶段就要打开滚动静默窗口：PM 的补滚动发生在 mousedown 之前
+    host.addEventListener('pointerover', onImageHover, true)
+    host.addEventListener('pointerout', onImageLeave, true)
+    host.addEventListener('pointermove', onImageHover, true)
+    host.addEventListener('mouseover', onImageHover, true)
     host.addEventListener('mousedown', onMathMouseDown, true)
     host.addEventListener('mouseup', onMathMouseUp, true)
     host.addEventListener('click', onMathClickSuppress, true)
@@ -4116,6 +4232,14 @@ export function WysiwygEditor({
       host.removeEventListener('mousemove', onMouseMove)
       window.clearTimeout(staleTimer)
       window.clearTimeout(suppressMathTimer)
+      host.removeEventListener('mousedown', onImageMouseDown, true)
+      host.removeEventListener('pointerover', onImageHover, true)
+      host.removeEventListener('pointerout', onImageLeave, true)
+      host.removeEventListener('pointermove', onImageHover, true)
+      host.removeEventListener('mouseover', onImageHover, true)
+      // 卸载时把 hover 标记复位：否则文件切换后残留的 true 会让新文档一直不自动滚
+      imageHoveringRef.current = false
+      imageHoverUntilRef.current = 0
       host.removeEventListener('mousedown', onMathMouseDown, true)
       host.removeEventListener('mouseup', onMathMouseUp, true)
       host.removeEventListener('click', onMathClickSuppress, true)

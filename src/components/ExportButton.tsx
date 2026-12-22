@@ -3,9 +3,31 @@ import { useWeft } from '../store'
 import { Icon } from './Icons'
 import { bridge } from '../lib/bridge'
 import { ContextMenu, type MenuItem } from './ContextMenu'
+import { ExportDialog, type ExportFormat } from './ExportDialog'
+import type { ExportOptions } from '../lib/export-types'
+import type { ExportResult } from '../lib/export'
 
 function loadExport() {
   return import('../lib/export')
+}
+
+const LAST_OPTIONS_KEY = 'weft.export.lastOptions'
+
+function loadLastOptions(): ExportOptions | undefined {
+  try {
+    const raw = localStorage.getItem(LAST_OPTIONS_KEY)
+    return raw ? (JSON.parse(raw) as ExportOptions) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function saveLastOptions(options: ExportOptions) {
+  try {
+    localStorage.setItem(LAST_OPTIONS_KEY, JSON.stringify(options))
+  } catch {
+    /* 忽略 */
+  }
 }
 
 export function ExportButton() {
@@ -13,87 +35,85 @@ export function ExportButton() {
   const activePath = useWeft((state) => state.activePath)
   const showToast = useWeft((state) => state.showToast)
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
+  const [dialog, setDialog] = useState<{ format: ExportFormat; docName: string } | null>(null)
+  const [busy, setBusy] = useState(false)
 
   const active = docs.find((doc) => doc.path === activePath)
   const docPath = active && !active.path.startsWith('weft://') ? active.path : null
+  const editableContent = active && active.kind === 'markdown' ? active.content : ''
 
-  const runExport = async (task: () => Promise<string | null>) => {
+  const reportResult = (result: ExportResult | null) => {
+    if (result) showToast(`已导出 ${result.fileName}`)
+  }
+
+  const runExport = async (task: () => Promise<ExportResult | null>) => {
     try {
-      const target = await task()
-      if (target) showToast(`已导出 ${target.split(/[\\/]/).pop()}`)
+      reportResult(await task())
     } catch (error) {
       showToast(error instanceof Error ? error.message : '导出失败', 'error')
     }
+  }
+
+  const runFormat = async (format: ExportFormat, options?: ExportOptions) => {
+    if (!active) return
+    if (options) saveLastOptions(options)
+    const content = editableContent
+    const name = active.name
+    if (format === 'pdf') {
+      await runExport(async () => (await loadExport()).exportPdf(name, content, docPath, options))
+    } else if (format === 'html') {
+      await runExport(async () => (await loadExport()).exportHtml(content, name, docPath, options))
+    } else {
+      await runExport(async () => (await loadExport()).exportWord(content, name, docPath, options))
+    }
+  }
+
+  const openDialog = (format: ExportFormat) => {
+    if (!active || active.kind !== 'markdown') {
+      showToast('只有 Markdown 文档可以导出')
+      return
+    }
+    setMenu(null)
+    setDialog({ format, docName: active.name })
   }
 
   const exportItems: MenuItem[] = [
     {
       label: 'PDF 文档',
       icon: 'pdf',
-      hint: 'Ctrl+Shift+E',
-      onClick: () =>
-        active &&
-        void runExport(async () => {
-          const { exportPdf } = await loadExport()
-          return exportPdf(active.name, active.content, docPath)
-        }),
+      hint: '.pdf',
+      onClick: () => openDialog('pdf'),
     },
     {
-      label: 'HTML 网页',
+      label: 'Word 文档',
+      icon: 'docx',
+      hint: '.docx',
+      onClick: () => openDialog('docx'),
+    },
+    {
+      label: 'HTML 文档',
       icon: 'html',
-      onClick: () =>
-        active &&
-        void runExport(async () => {
-          const { exportHtml } = await loadExport()
-          return exportHtml(active.content, active.name, docPath)
-        }),
-    },
-    {
-      label: 'Word 文档 (.doc)',
-      onClick: () =>
-        active &&
-        void runExport(async () => {
-          const { exportWord } = await loadExport()
-          return exportWord(active.content, active.name, docPath)
-        }),
+      hint: '.html',
+      onClick: () => openDialog('html'),
     },
     { separator: true, label: 'sep' },
     {
-      label: 'Markdown 源文件',
+      label: 'Markdown',
+      icon: 'md',
       hint: '.md',
       onClick: () =>
         active &&
-        void runExport(async () => {
-          const { exportMarkdown } = await loadExport()
-          return exportMarkdown(active.content, active.name)
-        }),
+        active.kind === 'markdown' &&
+        void runExport(async () => (await loadExport()).exportMarkdown(active.content, active.name)),
     },
     {
       label: '纯文本',
+      icon: 'text',
       hint: '.txt',
       onClick: () =>
         active &&
-        void runExport(async () => {
-          const { exportText } = await loadExport()
-          return exportText(active.content, active.name)
-        }),
-    },
-    { separator: true, label: 'sep' },
-    {
-      label: '复制为 Markdown',
-      onClick: () =>
-        active &&
-        void loadExport()
-          .then(({ copyAsMarkdown }) => copyAsMarkdown(active.content))
-          .then(() => showToast('已复制 Markdown')),
-    },
-    {
-      label: '复制为富文本',
-      onClick: () =>
-        active &&
-        void loadExport()
-          .then(({ copyAsHtml }) => copyAsHtml(active.content, docPath))
-          .then(() => showToast('已复制富文本')),
+        active.kind === 'markdown' &&
+        void runExport(async () => (await loadExport()).exportText(active.content, active.name)),
     },
     { separator: true, label: 'sep' },
     {
@@ -113,7 +133,7 @@ export function ExportButton() {
     <>
       <button
         className="icon-btn sidebar__export"
-        title="导出 (Ctrl+Shift+E)"
+        title="导出"
         onClick={(event) => {
           const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
           setMenu({ x: rect.left, y: rect.bottom + 6 })
@@ -123,6 +143,24 @@ export function ExportButton() {
       </button>
       {menu ? (
         <ContextMenu x={menu.x} y={menu.y} items={exportItems} onClose={() => setMenu(null)} />
+      ) : null}
+      {dialog ? (
+        <ExportDialog
+          format={dialog.format}
+          docName={dialog.docName}
+          markdown={editableContent}
+          docPath={docPath}
+          initial={loadLastOptions()}
+          busy={busy}
+          onCancel={() => !busy && setDialog(null)}
+          onConfirm={(options) => {
+            setBusy(true)
+            void runFormat(dialog.format, options).finally(() => {
+              setBusy(false)
+              setDialog(null)
+            })
+          }}
+        />
       ) : null}
     </>
   )

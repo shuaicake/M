@@ -1063,7 +1063,9 @@ function registerIpc() {
       show: false,
       width: 920,
       height: 1200,
-      webPreferences: { sandbox: true, javascript: false, contextIsolation: true },
+      // 需要在离屏窗口里执行脚本等待字体 / 图片就绪，所以必须允许 JS；
+      // 导出页是本地生成的静态 HTML，禁用 Node 集成 + 沙箱 + 上下文隔离
+      webPreferences: { sandbox: true, javascript: true, contextIsolation: true, nodeIntegration: false },
     })
     const tmp = path.join(os.tmpdir(), `weft-export-${Date.now()}.html`)
     try {
@@ -1078,14 +1080,20 @@ function registerIpc() {
       await win.webContents.executeJavaScript(`
         (async () => {
           if (document.fonts?.ready) await document.fonts.ready
+          // 等所有内联图片解码完成，避免图片还没出来就截成空白
+          const images = Array.from(document.images || [])
+          await Promise.all(images.map((img) => (img.complete ? Promise.resolve() : new Promise((r) => {
+            img.addEventListener('load', r, { once: true })
+            img.addEventListener('error', r, { once: true })
+            setTimeout(r, 3000)
+          }))))
           return true
         })()
       `)
+      // 纸张 / 页边距都写进了导出 HTML 的 @page，这里不再传 margins，避免两套来源互相抵消
       const pdf = await win.webContents.printToPDF({
         printBackground: true,
-        pageSize: 'A4',
         preferCSSPageSize: true,
-        margins: { marginType: 'custom', top: 0.65, bottom: 0.65, left: 0.65, right: 0.65 },
       })
       await fsp.writeFile(target, pdf)
       return target

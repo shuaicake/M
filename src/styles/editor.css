@@ -1844,8 +1844,20 @@
 
 .milkdown .milkdown-image-block > .image-wrapper img {
   border-radius: var(--radius-md);
-  cursor: zoom-in;
+  /* 图片块本身不可编辑：指针给 default，避免在可编辑正文里出现「像可以打字又像可以拖」的怪异 I-beam */
+  cursor: default;
   -webkit-user-drag: none;
+}
+
+/* 图片块被选中（单击 ProseMirror 节点）时，边框用克制的 accent 细线，不再叠加整块底色 */
+.milkdown .milkdown-image-block.selected > .image-wrapper img {
+  outline: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  outline-offset: 2px;
+  border-radius: var(--radius-md);
+}
+
+.milkdown .milkdown-image-block.selected > .image-wrapper::before {
+  background: transparent;
 }
 
 /* ---------- 任务列表 ---------- */

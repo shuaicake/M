@@ -24,6 +24,18 @@ export interface ImagePanZoomOptions {
   onDoubleClick?: () => void
   /** 刚挂载后多少毫秒内的空白点击不算数，默认 320 */
   blankClickDelay?: number
+  /** 旋转 / 镜像状态变化时回调（用于让镜像按钮高亮当前生效状态） */
+  onTransform?: (state: ImageViewTransform) => void
+}
+
+/** 视图变换状态：旋转只影响查看视角（不写文件、不改文档），镜像同理 */
+export interface ImageViewTransform {
+  /** 累计旋转角度（0 / 90 / 180 / 270，顺时针） */
+  rotation: number
+  /** 水平镜像 */
+  flipH: boolean
+  /** 垂直镜像 */
+  flipV: boolean
 }
 
 export interface ImagePanZoomHandle {
@@ -32,7 +44,14 @@ export interface ImagePanZoomHandle {
   zoomOut: () => void
   /** 在「适应窗口」与「100%」之间切换（小图本来就按 100% 显示时等同于复位） */
   toggleActual: () => void
+  /** 在当前基础上再转 90°（dir: 1 右旋 / -1 左旋） */
+  rotate: (dir: 1 | -1) => void
+  /** 水平镜像翻转 */
+  flipHorizontal: () => void
+  /** 垂直镜像翻转 */
+  flipVertical: () => void
   getScale: () => number
+  getTransform: () => ImageViewTransform
   destroy: () => void
 }
 
@@ -56,6 +75,18 @@ export function createImagePanZoom(options: ImagePanZoomOptions): ImagePanZoomHa
   let pointer = { x: 0, y: 0 }
   let baseW = 800
   let baseH = 600
+  /** 累计旋转角度（0/90/180/270）与镜像；只影响查看视角，不改原图 */
+  let rotation = 0
+  let flipH = false
+  let flipV = false
+
+  /** 旋转后的有效尺寸：90°/270° 时宽高互换，所有适配/边界/缩放都按它算 */
+  const effectiveSize = () => {
+    const quarter = ((rotation % 360) + 360) % 360
+    return quarter === 90 || quarter === 270
+      ? { w: baseH, h: baseW }
+      : { w: baseW, h: baseH }
+  }
 
   stage.style.visibility = 'hidden'
 
@@ -82,17 +113,50 @@ export function createImagePanZoom(options: ImagePanZoomOptions): ImagePanZoomHa
     img.style.height = `${Math.max(1, Math.round(baseH * scale))}px`
     syncLabel()
   }
+  /**
+   * 平移/尺寸：stage 的视觉块始终是「当前旋转后的外接矩形」——左上角在 (tx,ty)、
+   * 宽高 = eff*scale；img 在 stage 内绝对定位、transform-origin 居中，
+   * 这样旋转 90° 后图片天然以中心为轴，不会绕原点（左上角）跑偏。
+   * 镜像同理：img 居中 + scale(-1,1) 只翻自身，不位移。
+   */
   const applyTransform = () => {
-    stage.style.transform = `translate3d(${tx}px, ${ty}px, 0)`
+    applyStageLayout()
+    const deg = ((rotation % 360) + 360) % 360
+    const sx = flipH ? -1 : 1
+    const sy = flipV ? -1 : 1
+    img.style.transform =
+      deg === 0 && sx === 1 && sy === 1
+        ? ''
+        : `rotate(${deg}deg) scale(${sx}, ${sy})`
   }
 
+  /**
+   * 平移边界：tx/ty 就是「旋转后外接矩形」的左上角，宽高 = eff*scale；
+   * 比视口小就居中（可自由挪到任何位置），比视口大就限制在视口内。
+   */
   const clampPanValues = (x: number, y: number) => {
     const { w: vw, h: vh } = viewportSize()
-    const w = baseW * scale
-    const h = baseH * scale
+    const eff = effectiveSize()
+    const w = eff.w * scale
+    const h = eff.h * scale
     const nx = w <= vw ? Math.min(Math.max(x, 0), vw - w) : Math.min(Math.max(x, vw - w), 0)
     const ny = h <= vh ? Math.min(Math.max(y, 0), vh - h) : Math.min(Math.max(y, vh - h), 0)
     return { x: nx, y: ny }
+  }
+
+  /**
+   * 让 stage 保持「原始尺寸 × scale」的方块，img 用 flex 居中其间。
+   * 这样 img 旋转后的视觉中心仍然落在 stage 中心，旋转/镜像都绕中心发生；
+   * 平移的边界（clampPan）仍按旋转后的有效尺寸计算，与 stage 的视觉外接矩形一致。
+   */
+  const applyStageLayout = () => {
+    const eff = effectiveSize()
+    stage.style.width = `${Math.max(1, Math.round(eff.w * scale))}px`
+    stage.style.height = `${Math.max(1, Math.round(eff.h * scale))}px`
+    stage.style.display = 'flex'
+    stage.style.alignItems = 'center'
+    stage.style.justifyContent = 'center'
+    stage.style.transform = `translate3d(${Math.round(tx)}px, ${Math.round(ty)}px, 0)`
   }
 
   const clampPan = () => {
@@ -155,6 +219,8 @@ export function createImagePanZoom(options: ImagePanZoomOptions): ImagePanZoomHa
     clampPan()
     txTarget = tx
     tyTarget = ty
+    // 缩放后如果正好回到「适配」比例，标记也回到适配态，双击复位 / 窗口 resize 才不会误判
+    if (Math.abs(next - fitScale) < 0.01) fitScale = next
     applySize()
     applyTransform()
   }
@@ -197,12 +263,13 @@ export function createImagePanZoom(options: ImagePanZoomOptions): ImagePanZoomHa
     const { w: vw, h: vh } = viewportSize()
     baseW = Math.max(1, img.naturalWidth || 800)
     baseH = Math.max(1, img.naturalHeight || 600)
-    const fit = Math.min(1, Math.max(160, vw - fitPadding) / baseW, Math.max(160, vh - fitPadding) / baseH)
+    const eff = effectiveSize()
+    const fit = Math.min(1, Math.max(160, vw - fitPadding) / eff.w, Math.max(160, vh - fitPadding) / eff.h)
     fitScale = fit
     scale = fit
     scaleTarget = fit
-    tx = (vw - baseW * fit) / 2
-    ty = (vh - baseH * fit) / 2
+    tx = (vw - eff.w * fit) / 2
+    ty = (vh - eff.h * fit) / 2
     txTarget = tx
     tyTarget = ty
     stage.style.visibility = 'visible'
@@ -212,7 +279,12 @@ export function createImagePanZoom(options: ImagePanZoomOptions): ImagePanZoomHa
 
   const resetView = () => {
     if (!started) return
+    // 复位 = 复位视角：旋转 / 镜像也一起还原（否则「适应窗口」后图还歪着，按钮却还亮着）
+    rotation = 0
+    flipH = false
+    flipV = false
     layoutFit()
+    emitTransform()
   }
 
   const zoomAround = (target: number) => {
@@ -345,6 +417,50 @@ export function createImagePanZoom(options: ImagePanZoomOptions): ImagePanZoomHa
     }
   }
 
+  const emitTransform = () => {
+    options.onTransform?.({ rotation, flipH, flipV })
+  }
+
+  /** 旋转后不重置缩放：保持当前比例，只按旋转后的有效尺寸重新居中 */
+  const recenterKeepScale = () => {
+    if (!started) return
+    stopZoomAnim()
+    stopPanAnim()
+    const { w: vw, h: vh } = viewportSize()
+    const eff = effectiveSize()
+    tx = (vw - eff.w * scale) / 2
+    ty = (vh - eff.h * scale) / 2
+    // 旋转后可能从「宽图」变「高图」，比例没变但适配比例已过期：要一并重算，
+    // 否则双击复位 / 窗口 resize 会按旧 fitScale 误判「已在 100%」
+    fitScale = Math.min(1, Math.max(160, vw - fitPadding) / eff.w, Math.max(160, vh - fitPadding) / eff.h)
+    txTarget = tx
+    tyTarget = ty
+    scaleTarget = scale
+    applySize()
+    applyTransform()
+  }
+
+  const rotate = (dir: 1 | -1) => {
+    rotation = (((rotation + dir * 90) % 360) + 360) % 360
+    // 旋转后有效尺寸可能宽高互换，任何比例都要按新尺寸重算边界，
+    // 否则 tx/ty 会落在 clampPan 的合法区间之外（后续一拖就瞬移）
+    clampPan()
+    recenterKeepScale()
+    emitTransform()
+  }
+
+  const flipHorizontal = () => {
+    flipH = !flipH
+    applyTransform()
+    emitTransform()
+  }
+
+  const flipVertical = () => {
+    flipV = !flipV
+    applyTransform()
+    emitTransform()
+  }
+
   const onImgReady = () => {
     window.clearTimeout(readyTimer)
     readyTimer = 0
@@ -390,7 +506,11 @@ export function createImagePanZoom(options: ImagePanZoomOptions): ImagePanZoomHa
     zoomIn,
     zoomOut,
     toggleActual,
+    rotate,
+    flipHorizontal,
+    flipVertical,
     getScale: () => scale,
+    getTransform: () => ({ rotation, flipH, flipV }),
     destroy,
   }
 }
