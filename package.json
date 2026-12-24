@@ -1,7 +1,7 @@
 {
   "name": "m",
   "productName": "M",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "M — 写作、流程图与截图一体的桌面工具",
   "main": "main.cjs",
   "author": "shuaicake",
