@@ -164,7 +164,7 @@ export interface MBridge {
   }
   app: {
     info: () => Promise<{ version: string; platform: string; electron: string; userData: string }>
-    /** 诊断用：把前端日志打到 `tauri dev` 终端（WebView console 在终端里看不到） */
+    /** 诊断用：把前端日志打到后端终端 / 日志文件（WebView console 在终端里看不到） */
     log?: (message: string) => Promise<void>
     nativeTheme: () => Promise<boolean>
     openExternal: (url: string) => Promise<boolean>

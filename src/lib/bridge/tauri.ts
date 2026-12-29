@@ -1,8 +1,9 @@
 /**
- * Tauri 运行时的最小封装。
+ * 桌面桥接的 invoke / listen 最小封装（历史命名保留）。
  *
- * 刻意不依赖 `@tauri-apps/api`：只用到 invoke / 事件 / asset 协议三件事，
- * 直接走 `window.__TAURI_INTERNALS__` 少一层打包依赖，也便于在浏览器预览里优雅降级。
+ * - Tauri 运行时：走 `window.__TAURI_INTERNALS__`。
+ * - Electron 运行时：命令映射到 preload 暴露的 `window.m.capture.*`，无对应命令安全降级为 null。
+ * - 浏览器预览：同样返回 null，不抛错，便于页面降级预览。
  */
 
 interface TauriInternals {
@@ -17,10 +18,42 @@ function internals(): TauriInternals | undefined {
 
 export const isTauri = Boolean(internals()?.invoke)
 
+type ElectronBridge = { capture?: Record<string, (...a: unknown[]) => Promise<unknown>> }
+
+/** Electron 环境下把 Tauri 命令名映射到 preload 暴露的 capture 方法（语义等价或最接近的子集）。 */
+function electronInvoke(cmd: string, args: Record<string, unknown> | undefined, bridge: ElectronBridge) {
+  const cap = bridge.capture
+  if (!cap) return undefined
+  const a = args || {}
+  switch (cmd) {
+    case 'capture_scroll_notify':
+      if ((a as { kind?: string }).kind === 'cancel') return cap.scrollCancel?.()
+      if ((a as { kind?: string }).kind === 'action')
+        return cap.scrollAuto?.(true) // 旧 Electron 无 action 通道，安全忽略
+      return Promise.resolve(false)
+    case 'capture_scroll_window_resize':
+      return Promise.resolve(false)
+    case 'capture_scroll_window_close':
+      return cap.scrollWindow?.(false)
+    case 'capture_toolbar_move':
+      return Promise.resolve(false)
+    case 'export_ready':
+      return Promise.resolve(false)
+    default:
+      return undefined
+  }
+}
+
 export async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   const api = internals()
-  if (!api?.invoke) throw new Error('当前不在 Tauri 运行环境')
-  return (await api.invoke(cmd, args)) as T
+  if (api?.invoke) return (await api.invoke(cmd, args)) as T
+  // Electron 环境（preload 暴露 window.m）或浏览器预览：走映射/安全降级，不抛错
+  const bridge = (window as unknown as { m?: ElectronBridge }).m
+  if (bridge) {
+    const mapped = electronInvoke(cmd, args, bridge)
+    if (mapped !== undefined) return (await mapped) as T
+  }
+  return null as T
 }
 
 /** 监听后端事件，返回取消监听的函数 */
@@ -61,5 +94,8 @@ export function assetUrl(path: string): string {
   const normalized = path.replace(/\\/g, '/')
   const api = internals()
   if (api?.convertFileSrc) return api.convertFileSrc(normalized, 'asset')
+  // Electron：沿用 preload 的 m-media:// 协议（视频流式读取）
+  const bridge = (window as unknown as { m?: { video?: { mediaUrl?: (p: string) => string } } }).m
+  if (bridge?.video?.mediaUrl) return bridge.video.mediaUrl(normalized)
   return `http://asset.localhost/${encodeURIComponent(normalized)}`
 }

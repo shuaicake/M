@@ -35,15 +35,13 @@ export default defineConfig({
   base: './',
   plugins: [milkdownBlockPatch(), react(), mDevClipboard()],
   server: {
-    // 明确绑 IPv4 回环：默认只绑 [::1]（IPv6）时，WebView2 若走 127.0.0.1 会连不上
-    // → 导航失败、窗口空白（实测 `curl 127.0.0.1:5173` 000，`curl localhost:5173` 200）。
+    // 明确绑 IPv4 回环，避免某些环境 localhost 解析到 [::1] 时连接失败
     host: '127.0.0.1',
     port: 5173,
     strictPort: true,
     watch: {
-      // src-tauri/target 里是 Rust 编译产物，编译期间被独占写入，
-      // chokidar 监视它们会在 Windows 上抛 EBUSY 把整个 dev server 拖崩
-      ignored: ['**/release/**', '**/dist/**', '**/src-tauri/**'],
+      // release 是 electron-builder 输出、dist 是 vite 输出，都不该被 dev server 监视
+      ignored: ['**/release/**', '**/dist/**'],
     },
   },
   build: {

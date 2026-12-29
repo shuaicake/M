@@ -1,14 +1,10 @@
 /**
  * 安装 `window.m`。
  *
- * 必须在任何业务模块之前执行 —— `src/lib/bridge.ts` 在模块求值时就做了
- * `window.m ?? createMockBridge()`，晚一步就会整棵树退化成浏览器 mock。
- * 各 HTML 入口的第一条 import 指向本文件即可。
+ * - Electron：preload.cjs 在页面脚本前就会注入 `window.m`，这里什么都不用做。
+ * - 浏览器预览（无 preload）：`src/lib/bridge.ts` 的 `window.m ?? createMockBridge()`
+ *   会回退到内存 mock，直接可用。
+ *
+ * 仍然保留这个入口是为了保证 `install` 永远最先被求值（各 HTML 入口第一条 import 指向它）。
  */
-
-import { createMBridge } from './tauri-bridge'
-import { isTauri } from './tauri'
-
-if (isTauri && !window.m) {
-  window.m = createMBridge()
-}
+export {}

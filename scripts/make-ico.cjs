@@ -4,18 +4,9 @@ const fs = require('node:fs')
 const path = require('node:path')
 const sharp = require('sharp')
 
-// 唯一源：build/icon.svg；生成两份产物：
-// - build/icon.png + build/icon.ico（源目录，便于查看）
-// - src-tauri/icons/icon.png + icon.ico（tauri.conf.json 打包实际引用，必须同步）
-const BUILD_DIR = path.join(__dirname, '..', 'build')
-const TAURI_ICONS = path.join(__dirname, '..', 'src-tauri', 'icons')
-const SRC = path.join(BUILD_DIR, 'icon.png')
-const SVG = path.join(BUILD_DIR, 'icon.svg')
-const OUT = path.join(BUILD_DIR, 'icon.ico')
-const OUT_TARGETS = {
-  png: path.join(TAURI_ICONS, 'icon.png'),
-  ico: path.join(TAURI_ICONS, 'icon.ico'),
-}
+const SRC = path.join(__dirname, '..', 'build', 'icon.png')
+const SVG = path.join(__dirname, '..', 'build', 'icon.svg')
+const OUT = path.join(__dirname, '..', 'build', 'icon.ico')
 const SIZES = [16, 24, 32, 48, 64, 128, 256]
 
 function dibFromRaw(raw, size) {
@@ -52,9 +43,6 @@ async function main() {
     await sharp(SVG, { density: 384 }).resize(1024, 1024).png().toFile(SRC)
     console.log(`icon.svg -> ${SRC}`)
   }
-  // 同步 PNG 到 Tauri 图标目录（tauri.conf.json 里引用的 icons/icon.png）
-  fs.mkdirSync(TAURI_ICONS, { recursive: true })
-  fs.copyFileSync(SRC, OUT_TARGETS.png)
 
   const images = []
   for (const size of SIZES) {
@@ -86,11 +74,8 @@ async function main() {
     return entry
   })
 
-  const ico = Buffer.concat([dir, ...entries, ...images.map((i) => i.buffer)])
-  fs.writeFileSync(OUT, ico)
-  fs.writeFileSync(OUT_TARGETS.ico, ico)
+  fs.writeFileSync(OUT, Buffer.concat([dir, ...entries, ...images.map((i) => i.buffer)]))
   console.log(`icon.ico -> ${OUT} (${SIZES.join(', ')})`)
-  console.log(`synced -> ${OUT_TARGETS.png}, ${OUT_TARGETS.ico}`)
 }
 
 main().catch((error) => {
