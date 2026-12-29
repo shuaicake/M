@@ -14,20 +14,20 @@
  */
 function shouldKeepAlive(target: Element): boolean {
   if (!target.classList.contains('milkdown-code-block')) return false
-  if (target.classList.contains('weft-code-collapsed')) return true
-  if (target.getAttribute('data-weft-visual-block') === '1') return true
-  if (target.querySelector('.weft-mermaid, .weft-formula')) return true
+  if (target.classList.contains('m-code-collapsed')) return true
+  if (target.getAttribute('data-m-visual-block') === '1') return true
+  if (target.querySelector('.m-mermaid, .m-formula')) return true
   // 还没初始化时没有预览节点，只能靠语言判断：
   // 工具条的 .language-button 文本就是语言名（mermaid / latex / …）
   const btn = target.querySelector('.language-button')
-  const lang = (target.getAttribute('data-weft-lang') || btn?.textContent || '').trim()
+  const lang = (target.getAttribute('data-m-lang') || btn?.textContent || '').trim()
   return /^(mermaid|mmd|latex|tex|math)$/i.test(lang)
 }
 
 export function installVisualBlockKeepAlive() {
   const Native = window.IntersectionObserver
   if (!Native) return
-  const flag = '__weftVisualKeepAlive'
+  const flag = '__mVisualKeepAlive'
   if ((window as unknown as Record<string, unknown>)[flag]) return
   ;(window as unknown as Record<string, unknown>)[flag] = true
 
@@ -53,7 +53,7 @@ export function installVisualBlockKeepAlive() {
     }
   }
 
-  class WeftIntersectionObserver extends Native {
+  class MIntersectionObserver extends Native {
     constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
       super((entries, observer) => {
         const kept = entries.filter((entry) => entry.isIntersecting || !shouldKeepAlive(entry.target))
@@ -64,7 +64,7 @@ export function installVisualBlockKeepAlive() {
 
     observe(target: Element) {
       super.observe(target)
-      // 此刻块刚构造完（只有 <pre> 占位），data-weft-lang 还没补上，不能只靠 shouldKeepAlive。
+      // 此刻块刚构造完（只有 <pre> 占位），data-m-lang 还没补上，不能只靠 shouldKeepAlive。
       // 带 placeholder 的代码块一律补发一次「已在视口」，让它立刻初始化并渲染，
       // 这样高度从第一帧就是最终高度，之后滚动到它时不会突然长高。
       if (!target.classList.contains('milkdown-code-block')) return
@@ -76,5 +76,5 @@ export function installVisualBlockKeepAlive() {
     }
   }
 
-  window.IntersectionObserver = WeftIntersectionObserver
+  window.IntersectionObserver = MIntersectionObserver
 }

@@ -12,7 +12,7 @@ import type { Selection } from '@milkdown/kit/prose/state'
  * 只在「原地点击」（按下到抬起没有位移）时才接管：按下阶段一律放行，
  * 否则从行右侧空白 / 块间空白起手的拖选会被 preventDefault 吞掉。
  */
-export function installWeftBlankClick(view: EditorView) {
+export function installMBlankClick(view: EditorView) {
   let pending: {
     x: number
     y: number
@@ -27,7 +27,7 @@ export function installWeftBlankClick(view: EditorView) {
     const target = event.target as HTMLElement | null
     if (
       target?.closest(
-        'button, a, input, textarea, .cm-editor, .tools, img, .weft-mermaid, .milkdown-code-block, .table-wrapper, .table-grip',
+        'button, a, input, textarea, .cm-editor, .tools, img, .m-mermaid, .milkdown-code-block, .table-wrapper, .table-grip',
       )
     ) {
       return
@@ -50,8 +50,8 @@ export function installWeftBlankClick(view: EditorView) {
 
     if (hit) {
       // 表格、代码块、图片、Mermaid 等由各自的交互处理
-      if (hit.matches('hr, table, .table-wrapper, .milkdown-code-block, .weft-mermaid')) return
-      if (hit.querySelector('table, .table-wrapper, .milkdown-code-block, .weft-mermaid, img')) return
+      if (hit.matches('hr, table, .table-wrapper, .milkdown-code-block, .m-mermaid')) return
+      if (hit.querySelector('table, .table-wrapper, .milkdown-code-block, .m-mermaid, img')) return
       const range = document.createRange()
       range.selectNodeContents(hit)
       const contentRect = range.getBoundingClientRect()
@@ -65,7 +65,7 @@ export function installWeftBlankClick(view: EditorView) {
     const textBlocks = blocks.filter(
       (el) =>
         el.matches('p, h1, h2, h3, h4, h5, h6, li, blockquote') &&
-        !el.querySelector('table, .table-wrapper, .milkdown-code-block, .weft-mermaid, img'),
+        !el.querySelector('table, .table-wrapper, .milkdown-code-block, .m-mermaid, img'),
     )
     let best: HTMLElement | null = null
     let bestDistance = Number.POSITIVE_INFINITY

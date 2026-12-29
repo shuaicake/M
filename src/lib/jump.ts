@@ -12,7 +12,7 @@ export function jumpToHit(hit: JumpHit) {
   let tries = 0
   const fire = () => {
     const handled = window.dispatchEvent(
-      new CustomEvent<JumpHit>('weft:goto-line', { detail: hit, cancelable: true })
+      new CustomEvent<JumpHit>('m:goto-line', { detail: hit, cancelable: true })
     )
     if (handled) return
     tries += 1
@@ -103,7 +103,7 @@ export function flashHeading(host: HTMLElement, text: string, index = -1, durati
   const want = text.trim()
   if (!want) return
   const overlay = document.createElement('div')
-  overlay.className = 'weft-flash'
+  overlay.className = 'm-flash'
   const layer = layerHost(host)
   const elOf = () => {
     const headings = Array.from(host.querySelectorAll('h1, h2, h3, h4, h5, h6'))
@@ -146,7 +146,7 @@ export function flashElement(target: Element, duration = 1700) {
   const box = target.getBoundingClientRect()
   if (!box.width || !box.height) return
   const overlay = document.createElement('div')
-  overlay.className = 'weft-flash'
+  overlay.className = 'm-flash'
   const layer = layerHost(target as HTMLElement)
   const place = (rect: DOMRect) => placeFlashOverlay(overlay, layer, rect, { x: 8, top: -3, bottom: 8 })
   place(box)

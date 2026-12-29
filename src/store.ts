@@ -20,9 +20,9 @@ import { kindForPath } from './lib/file-kinds'
 import { findTreeNode, patchTreeDir } from './lib/tree-utils'
 import { clearDocHistory, recordChange } from './lib/doc-history'
 
-const WELCOME_PATH = 'weft://demo/欢迎使用.md'
-const DEMO_ROOT = 'weft://demo'
-const DRAFT_PREFIX = 'weft://draft'
+const WELCOME_PATH = 'm://demo/欢迎使用.md'
+const DEMO_ROOT = 'm://demo'
+const DRAFT_PREFIX = 'm://draft'
 const MAX_PANES = 4
 
 let paneSeq = 2
@@ -82,7 +82,7 @@ function paneDocPath(docs: DocTab[], pane: PaneId, preferred: string | null): st
 }
 
 /** 关闭标签后的整体状态：空窗格自动移除，焦点落到邻近窗格 */
-function closeDocPatch(state: WeftState, path: string) {
+function closeDocPatch(state: MState, path: string) {
   const docs = state.docs.filter((doc) => doc.path !== path)
   const closing = state.docs.find((doc) => doc.path === path)
   let layout = state.layout
@@ -126,8 +126,8 @@ function closeDocPatch(state: WeftState, path: string) {
 }
 
 /** 批量关闭：逐条复用单条关闭的收尾逻辑（空窗格移除、焦点回落到邻格），最后一次性提交 */
-function closeManyPatch(state: WeftState, paths: string[]) {
-  let next: WeftState = state
+function closeManyPatch(state: MState, paths: string[]) {
+  let next: MState = state
   for (const path of paths) next = { ...next, ...closeDocPatch(next, path) }
   return {
     docs: next.docs,
@@ -185,7 +185,7 @@ const defaultSettings: Settings = {
   customImageDir: null,
   imagePathMode: 'relative',
   windowBounds: null,
-  captureShortcut: 'CommandOrControl+Alt+X',
+  captureShortcut: 'CommandOrControl+Q',
   captureHistoryLimit: 20,
   capturePaste: true,
   captureHdpi: true,
@@ -211,7 +211,7 @@ const defaultSettings: Settings = {
 const saveTimers = new Map<string, ReturnType<typeof setTimeout>>()
 let headingTimer: ReturnType<typeof setTimeout> | null = null
 
-const FIND_OPTS_KEY = 'weft:find-options'
+const FIND_OPTS_KEY = 'm:find-options'
 const defaultFindToggles: FindToggles = { caseSensitive: false, wholeWord: false, regexp: false }
 
 function loadFindToggles(): FindToggles {
@@ -238,7 +238,7 @@ interface Toast {
   kind: 'info' | 'error'
 }
 
-interface WeftState {
+interface MState {
   ready: boolean
   settings: Settings
   theme: 'dark' | 'light'
@@ -373,7 +373,7 @@ function dirName(path: string) {
   return normalized || path
 }
 
-export const useWeft = create<WeftState>((set, get) => ({
+export const useM = create<MState>((set, get) => ({
   ready: false,
   settings: defaultSettings,
   theme: 'dark',
@@ -443,7 +443,7 @@ export const useWeft = create<WeftState>((set, get) => ({
         headings: extractHeadings(welcomeDoc.content),
         rootPath: DEMO_ROOT,
         tree: DEMO_TREE,
-        expanded: { [DEMO_ROOT]: true, 'weft://demo/写作': false, 'weft://demo/流程': false },
+        expanded: { [DEMO_ROOT]: true, 'm://demo/写作': false, 'm://demo/流程': false },
       })
     } else {
       set({
@@ -496,10 +496,12 @@ export const useWeft = create<WeftState>((set, get) => ({
       })
     }
 
+    // 上次打开的文档/文件夹尽快恢复：以前这里给 idle 回调设了 2500ms 兜底，
+    // 浏览器没立刻空闲时「启动 → 看到上次文件」要白等两秒多。
     if (typeof requestIdleCallback === 'function') {
-      requestIdleCallback(() => restoreSession(), { timeout: 2500 })
+      requestIdleCallback(() => restoreSession(), { timeout: 200 })
     } else {
-      window.setTimeout(restoreSession, 80)
+      window.setTimeout(restoreSession, 30)
     }
 
     const media = window.matchMedia('(prefers-color-scheme: dark)')
@@ -584,7 +586,7 @@ export const useWeft = create<WeftState>((set, get) => ({
 
       // 已有真实工作区时，外部文件作为游离标签打开，不替换当前文件夹；空工作区才加载所在目录
       const dir = target.replace(/[\\/][^\\/]*$/, '')
-      if (!root || root.startsWith('weft://')) {
+      if (!root || root.startsWith('m://')) {
         await get().loadFolder(dir)
         root = get().rootPath
       }
@@ -622,7 +624,7 @@ export const useWeft = create<WeftState>((set, get) => ({
     if (!files.length) return
     const first = files[0]
     const root = get().rootPath
-    if (!root || root.startsWith('weft://')) {
+    if (!root || root.startsWith('m://')) {
       await get().loadFolder(dirName(first))
     }
     for (const file of files) {
@@ -669,7 +671,7 @@ export const useWeft = create<WeftState>((set, get) => ({
       }
       set({ rootPath: root, tree, expanded })
       // 记录最近打开的文件夹，供侧栏「打开」菜单快速切换
-      if (!root.startsWith('weft://')) {
+      if (!root.startsWith('m://')) {
         const settings = get().settings
         const recentFolders = [root, ...(settings.recentFolders || []).filter((p) => p !== root)].slice(0, 10)
         const next = await bridge.settings.set({ recentFolders, lastFolder: root })
@@ -684,7 +686,7 @@ export const useWeft = create<WeftState>((set, get) => ({
 
   async refreshTree() {
     const { rootPath } = get()
-    if (!rootPath || rootPath.startsWith('weft://')) return
+    if (!rootPath || rootPath.startsWith('m://')) return
     try {
       let tree = await bridge.fs.readTree(rootPath, 2)
       // 浅层重建会把已展开目录的懒加载子树清空（表现为「标签是展开的，内容却没了」），
@@ -709,7 +711,7 @@ export const useWeft = create<WeftState>((set, get) => ({
   async refreshFromDisk() {
     await get().refreshTree()
     const active = get().docs.find((doc) => doc.path === get().activePath)
-    if (!active || active.path.startsWith('weft://')) return
+    if (!active || active.path.startsWith('m://')) return
     try {
       const file = await bridge.fs.readFile(active.path)
       if (file.content === active.content) return
@@ -755,7 +757,7 @@ export const useWeft = create<WeftState>((set, get) => ({
         headings: doc.kind === 'markdown' ? extractHeadings(doc.content) : [],
       }
     }
-    if (path.startsWith('weft://')) {
+    if (path.startsWith('m://')) {
       const existing = get().docs.find((doc) => samePath(doc.path, path))
       if (existing) {
         set(placeExisting(existing))
@@ -975,7 +977,7 @@ export const useWeft = create<WeftState>((set, get) => ({
       panePaths: { ...state.panePaths, [pane]: path },
       headings: doc.kind === 'markdown' ? extractHeadings(doc.content) : [],
     })
-    if (path && !path.startsWith('weft://')) void get().recordRecent(path)
+    if (path && !path.startsWith('m://')) void get().recordRecent(path)
   },
 
   cycleDoc(dir) {
@@ -1007,7 +1009,7 @@ export const useWeft = create<WeftState>((set, get) => ({
         if (doc && doc.kind === 'markdown') set({ headings: extractHeadings(doc.content) })
       }, 320)
     }
-    if (path.startsWith('weft://')) return
+    if (path.startsWith('m://')) return
     const timer = saveTimers.get(path)
     if (timer) clearTimeout(timer)
     saveTimers.set(
@@ -1021,7 +1023,7 @@ export const useWeft = create<WeftState>((set, get) => ({
   async saveDoc(path, force = false) {
     const doc = get().docs.find((item) => item.path === path)
     if (!doc) return
-    if (doc.path.startsWith('weft://')) {
+    if (doc.path.startsWith('m://')) {
       if (force) await get().saveActiveAs()
       return
     }
@@ -1152,7 +1154,7 @@ export const useWeft = create<WeftState>((set, get) => ({
 
   async expandDirChildren(path) {
     const { tree, rootPath } = get()
-    if (!tree || !rootPath || path.startsWith('weft://')) return
+    if (!tree || !rootPath || path.startsWith('m://')) return
     const node = findTreeNode(tree, path)
     if (!node || node.type !== 'dir' || !node.shallow) return
     try {
@@ -1226,7 +1228,8 @@ export const useWeft = create<WeftState>((set, get) => ({
     const targetKey = norm(path)
     if (targetKey === norm(root)) return
 
-    // 子树加载是异步的，等目标行真的渲染出来再滚动 + 高亮。
+    // 子树加载是异步的，等目标行真的渲染出来再滚过去（只滚动，不再做任何闪烁动画：
+    // 那套 opacity 动画在反复切换标签时偶尔会把行留在透明/半透明状态，看起来像那一行消失了）。
     // 不用 requestAnimationFrame：窗口被遮挡时 Electron 会把它暂停，回调根本不跑。
     const deadline = Date.now() + 2500
     const findRow = () => {
@@ -1243,34 +1246,16 @@ export const useWeft = create<WeftState>((set, get) => ({
         return
       }
       row.scrollIntoView({ block: 'center', behavior: 'smooth' })
-      row.classList.remove('is-flash')
-      void row.offsetWidth
-      row.classList.add('is-flash')
-      // 与正文标题高亮同一套节奏：淡入 180ms → 保持 → 淡出 420ms（约 1.4s 总时长）
-      const total = 1400
-      const fadeIn = 180
-      const fadeOut = 420
-      try {
-        row.animate(
-          [
-            { opacity: 0 },
-            { opacity: 1, offset: fadeIn / total },
-            { opacity: 1, offset: 1 - fadeOut / total },
-            { opacity: 0 },
-          ],
-          { duration: total, easing: 'ease-out', fill: 'forwards' }
-        )
-      } catch {
-        /* WAAPI 不可用时退回 CSS 直接显示/disappear */
-      }
-      window.setTimeout(() => row.classList.remove('is-flash'), total)
     }
     window.setTimeout(settle, 0)
   },
 
   setSidebarTab(tab) {
+    // 切换标签只切换内容，不再「点当前标签就收起侧栏」——
+    // 那个隐藏行为容易让人以为目录标签/大纲凭空消失了（收起侧栏走独立按钮 / 命令）。
     set((state) => {
-      const sidebarOpen = state.sidebarTab === tab ? !state.sidebarOpen : true
+      const sidebarOpen = true
+      if (state.sidebarTab === tab && state.sidebarOpen) return state
       patchSettingsSafe({ sidebarTab: tab, sidebarOpen })
       return { sidebarTab: tab, sidebarOpen }
     })

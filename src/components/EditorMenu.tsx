@@ -355,7 +355,7 @@ export function SelectionToolbar({
   return (
     <div
       ref={ref}
-      className="weft-selbar"
+      className="m-selbar"
       style={{ left: pos.left, top: pos.top }}
       role="toolbar"
       aria-label="文本格式"
@@ -364,12 +364,12 @@ export function SelectionToolbar({
     >
       {SELECTION_ACTION_GROUPS.map((group, groupIndex) => (
         <Fragment key={groupIndex}>
-          {groupIndex > 0 ? <span className="weft-selbar__divider" /> : null}
+          {groupIndex > 0 ? <span className="m-selbar__divider" /> : null}
           {group.map((item) => (
             <button
               key={item.action}
               type="button"
-              className={`weft-selbar__btn ${on.has(item.action) ? 'is-on' : ''}`}
+              className={`m-selbar__btn ${on.has(item.action) ? 'is-on' : ''}`}
               title={`${item.label}${item.hint ? ` (${item.hint})` : ''}`}
               aria-label={item.label}
               onClick={() => onAction(item.action)}

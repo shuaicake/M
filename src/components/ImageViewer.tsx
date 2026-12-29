@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { bridge } from '../lib/bridge'
-import { useWeft } from '../store'
+import { useM } from '../store'
 import { createImagePanZoom, type ImagePanZoomHandle } from '../lib/image-pan-zoom'
 import { Icon } from './Icons'
 
@@ -40,7 +40,7 @@ export function ImageViewer({ path, name, active = true }: Props) {
   const [failed, setFailed] = useState(false)
   const [nonce, setNonce] = useState(0)
   // 文件在外部被改写/替换时 bump，让 <img> 换 src 重新加载
-  const mtime = useWeft((state) => state.docs.find((doc) => doc.path === path)?.mtime ?? 0)
+  const mtime = useM((state) => state.docs.find((doc) => doc.path === path)?.mtime ?? 0)
   const [lastMtime, setLastMtime] = useState(mtime)
   useEffect(() => {
     if (mtime && lastMtime && mtime !== lastMtime) setNonce((n) => n + 1)
@@ -171,7 +171,7 @@ export function ImageViewer({ path, name, active = true }: Props) {
           </span>
         ) : null}
         <span className="image-viewer__spacer" />
-        <p className="weft-lightbox__hint image-viewer__hints">
+        <p className="m-lightbox__hint image-viewer__hints">
           <span data-hint="zoom">
             <kbd>滚轮</kbd>缩放
           </span>
@@ -183,7 +183,7 @@ export function ImageViewer({ path, name, active = true }: Props) {
           </span>
           <span data-hint="drag">拖拽平移</span>
         </p>
-        <div className="weft-lightbox__zoom-group" role="group" aria-label="缩放">
+        <div className="m-lightbox__zoom-group" role="group" aria-label="缩放">
           <button
             type="button"
             title="缩小"
@@ -192,7 +192,7 @@ export function ImageViewer({ path, name, active = true }: Props) {
           >
             −
           </button>
-          <span className="weft-lightbox__zoom" ref={zoomLabelRef}>
+          <span className="m-lightbox__zoom" ref={zoomLabelRef}>
             100%
           </span>
           <button
@@ -204,10 +204,10 @@ export function ImageViewer({ path, name, active = true }: Props) {
             +
           </button>
         </div>
-        <div className="weft-lightbox__transform" role="group" aria-label="旋转与镜像">
+        <div className="m-lightbox__transform" role="group" aria-label="旋转与镜像">
           <button
             type="button"
-            className="weft-lightbox__chip"
+            className="m-lightbox__chip"
             title="向左旋转 90°"
             onClick={() => controllerRef.current?.rotate(-1)}
           >
@@ -215,7 +215,7 @@ export function ImageViewer({ path, name, active = true }: Props) {
           </button>
           <button
             type="button"
-            className="weft-lightbox__chip"
+            className="m-lightbox__chip"
             title="向右旋转 90°"
             onClick={() => controllerRef.current?.rotate(1)}
           >
@@ -224,7 +224,7 @@ export function ImageViewer({ path, name, active = true }: Props) {
           <button
             type="button"
             ref={flipHRef}
-            className="weft-lightbox__chip"
+            className="m-lightbox__chip"
             title="水平镜像翻转"
             aria-pressed="false"
             onClick={() => controllerRef.current?.flipHorizontal()}
@@ -234,7 +234,7 @@ export function ImageViewer({ path, name, active = true }: Props) {
           <button
             type="button"
             ref={flipVRef}
-            className="weft-lightbox__chip"
+            className="m-lightbox__chip"
             title="垂直镜像翻转"
             aria-pressed="false"
             onClick={() => controllerRef.current?.flipVertical()}
@@ -244,7 +244,7 @@ export function ImageViewer({ path, name, active = true }: Props) {
         </div>
         <button
           type="button"
-          className="weft-lightbox__chip"
+          className="m-lightbox__chip"
           onClick={reveal}
           title="在资源管理器中显示"
         >

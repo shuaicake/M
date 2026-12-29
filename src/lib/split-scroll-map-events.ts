@@ -1,6 +1,6 @@
 /** 预览布局变化（图、mermaid 等）后通知分屏刷新行→像素地图 */
 
-export const SPLIT_SCROLL_MAP_DIRTY = 'weft:split-scroll-map-dirty'
+export const SPLIT_SCROLL_MAP_DIRTY = 'm:split-scroll-map-dirty'
 
 let splitDirtyTimer = 0
 

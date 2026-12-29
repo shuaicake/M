@@ -16,45 +16,45 @@ let activeDispose: (() => void) | null = null
 export function openImageLightbox(src: string, options?: ImageLightboxOptions) {
   if (!src) return
   activeDispose?.()
-  document.getElementById('weft-image-lightbox')?.remove()
+  document.getElementById('m-image-lightbox')?.remove()
 
   const overlay = document.createElement('div')
-  overlay.id = 'weft-image-lightbox'
-  overlay.className = 'weft-lightbox'
+  overlay.id = 'm-image-lightbox'
+  overlay.className = 'm-lightbox'
   overlay.innerHTML = `
-    <div class="weft-lightbox__viewport">
-      <div class="weft-lightbox__stage"><img alt="" draggable="false" /></div>
+    <div class="m-lightbox__viewport">
+      <div class="m-lightbox__stage"><img alt="" draggable="false" /></div>
     </div>
-    <div class="weft-lightbox__dock">
-      <div class="weft-lightbox__path" hidden></div>
-      <div class="weft-lightbox__bar">
-        <div class="weft-lightbox__zoom-group" role="group" aria-label="缩放">
+    <div class="m-lightbox__dock">
+      <div class="m-lightbox__path" hidden></div>
+      <div class="m-lightbox__bar">
+        <div class="m-lightbox__zoom-group" role="group" aria-label="缩放">
           <button type="button" data-act="out" title="缩小" aria-label="缩小">−</button>
-          <span class="weft-lightbox__zoom">100%</span>
+          <span class="m-lightbox__zoom">100%</span>
           <button type="button" data-act="in" title="放大" aria-label="放大">+</button>
         </div>
-        <div class="weft-lightbox__transform" role="group" aria-label="旋转与镜像">
-          <button type="button" data-act="rot-left" class="weft-lightbox__chip" title="向左旋转 90°">左旋</button>
-          <button type="button" data-act="rot-right" class="weft-lightbox__chip" title="向右旋转 90°">右旋</button>
-          <button type="button" data-act="flip-h" class="weft-lightbox__chip" title="水平镜像翻转" aria-pressed="false">水平镜像</button>
-          <button type="button" data-act="flip-v" class="weft-lightbox__chip" title="垂直镜像翻转" aria-pressed="false">垂直镜像</button>
+        <div class="m-lightbox__transform" role="group" aria-label="旋转与镜像">
+          <button type="button" data-act="rot-left" class="m-lightbox__chip" title="向左旋转 90°">左旋</button>
+          <button type="button" data-act="rot-right" class="m-lightbox__chip" title="向右旋转 90°">右旋</button>
+          <button type="button" data-act="flip-h" class="m-lightbox__chip" title="水平镜像翻转" aria-pressed="false">水平镜像</button>
+          <button type="button" data-act="flip-v" class="m-lightbox__chip" title="垂直镜像翻转" aria-pressed="false">垂直镜像</button>
         </div>
-        <p class="weft-lightbox__hint">
+        <p class="m-lightbox__hint">
           <span data-hint="zoom"><kbd>滚轮</kbd>缩放</span>
           <span data-hint="ctrl"><kbd>Ctrl</kbd>+滚轮上下</span>
           <span data-hint="shift"><kbd>Shift</kbd>+滚轮左右</span>
           <span data-hint="drag">拖拽平移</span>
-          <span class="weft-lightbox__hint-esc" data-hint="esc"><kbd>Esc</kbd>关闭</span>
+          <span class="m-lightbox__hint-esc" data-hint="esc"><kbd>Esc</kbd>关闭</span>
         </p>
-        <button type="button" data-act="close" class="weft-lightbox__close" title="关闭" aria-label="关闭">×</button>
+        <button type="button" data-act="close" class="m-lightbox__close" title="关闭" aria-label="关闭">×</button>
       </div>
     </div>`
 
-  const viewport = overlay.querySelector<HTMLDivElement>('.weft-lightbox__viewport')!
-  const stage = overlay.querySelector<HTMLDivElement>('.weft-lightbox__stage')!
+  const viewport = overlay.querySelector<HTMLDivElement>('.m-lightbox__viewport')!
+  const stage = overlay.querySelector<HTMLDivElement>('.m-lightbox__stage')!
   const img = stage.querySelector('img')!
-  const label = overlay.querySelector<HTMLSpanElement>('.weft-lightbox__zoom')!
-  const pathRow = overlay.querySelector<HTMLDivElement>('.weft-lightbox__path')!
+  const label = overlay.querySelector<HTMLSpanElement>('.m-lightbox__zoom')!
+  const pathRow = overlay.querySelector<HTMLDivElement>('.m-lightbox__path')!
 
   if (options?.path) {
     pathRow.textContent = options.path

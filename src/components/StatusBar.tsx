@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useWeft } from '../store'
+import { useM } from '../store'
 import { countWords } from '../lib/text'
 import { getCodeEditorStatus, subscribeCodeEditorStatus, type CodeEditorStatus } from '../lib/code-editor-status'
 import { Icon } from './Icons'
@@ -12,12 +12,12 @@ const modes: { id: EditorMode; label: string }[] = [
 ]
 
 export function StatusBar() {
-  const docs = useWeft((state) => state.docs)
-  const activePath = useWeft((state) => state.activePath)
-  const mode = useWeft((state) => state.settings.editorMode)
-  const setMode = useWeft((state) => state.setMode)
-  const fontSize = useWeft((state) => state.settings.fontSize)
-  const setFontSize = useWeft((state) => state.setFontSize)
+  const docs = useM((state) => state.docs)
+  const activePath = useM((state) => state.activePath)
+  const mode = useM((state) => state.settings.editorMode)
+  const setMode = useM((state) => state.setMode)
+  const fontSize = useM((state) => state.settings.fontSize)
+  const setFontSize = useM((state) => state.setFontSize)
 
   const active = docs.find((doc) => doc.path === activePath)
   const stats = useMemo(() => countWords(active?.content ?? ''), [active?.content])

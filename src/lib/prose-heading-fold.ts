@@ -3,8 +3,8 @@ import { Decoration, DecorationSet } from '@milkdown/kit/prose/view'
 import type { Node as ProseNode } from '@milkdown/kit/prose/model'
 import type { EditorState } from '@milkdown/kit/prose/state'
 
-export const headingFoldKey = new PluginKey<number[]>('weft-heading-fold')
-const FOLD_STORE_KEY = 'weft:folded-headings'
+export const headingFoldKey = new PluginKey<number[]>('m-heading-fold')
+const FOLD_STORE_KEY = 'm:folded-headings'
 
 interface HeadingRef {
   pos: number
@@ -81,7 +81,7 @@ function foldRange(state: EditorState, pos: number) {
 function createToggleButton(collapsed: boolean, onToggle: () => void) {
   const button = document.createElement('button')
   button.type = 'button'
-  button.className = `weft-fold-toggle${collapsed ? ' is-collapsed' : ''}`
+  button.className = `m-fold-toggle${collapsed ? ' is-collapsed' : ''}`
   button.title = collapsed ? '展开' : '收起'
   button.setAttribute('aria-label', button.title)
   button.innerHTML =
@@ -148,11 +148,11 @@ export function createHeadingFoldPlugin(path: string) {
           const range = foldRange(state, pos)
           if (!range) continue
           decos.push(
-            Decoration.node(pos, pos + node.nodeSize, { class: 'weft-heading-collapsed' }),
+            Decoration.node(pos, pos + node.nodeSize, { class: 'm-heading-collapsed' }),
           )
           if (range.items.length) {
             for (const item of range.items) {
-              decos.push(Decoration.node(item.from, item.to, { class: 'weft-folded' }))
+              decos.push(Decoration.node(item.from, item.to, { class: 'm-folded' }))
             }
           }
           }
@@ -184,7 +184,7 @@ export function createHeadingFoldPlugin(path: string) {
                   }
                   view.dispatch(tr)
                 }),
-              { side: -1, key: `weft-fold-${pos}-${isCollapsed}` },
+              { side: -1, key: `m-fold-${pos}-${isCollapsed}` },
             ),
           )
         })

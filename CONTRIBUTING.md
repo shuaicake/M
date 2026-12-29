@@ -12,6 +12,7 @@
 
 - Windows 10 或更高（macOS 适配进行中，暂不作为默认开发环境）
 - Node.js 20+（CI 使用 22）
+- Rust stable 工具链 + MSVC Build Tools（Tauri 2 桌面外壳）
 
 ```bat
 npm install
@@ -22,10 +23,11 @@ npm run dev
 
 | 命令 | 作用 |
 | --- | --- |
-| `npm run dev` | 启动 Vite 开发服务器和 Electron |
+| `npm run dev` | 启动 Vite 开发服务器和 Tauri 窗口（`tauri dev`） |
 | `npm run typecheck` | 类型检查，CI 会执行 |
 | `npm run build` | 类型检查 + 生成 KaTeX 导出样式 + Vite 构建，CI 会执行 |
-| `npm run pack` | 生成未打包的 `win-unpacked` 目录，验证打包后行为 |
+| `npm run dist` | 重建图标并打 Windows 安装包（NSIS） |
+| `npm run pack` | 只编译可执行文件，不打安装包 |
 
 > 提交前请确保 `npm run typecheck` 和 `npm run build` 都能通过，CI 会自动再跑一遍。
 
@@ -49,7 +51,7 @@ chore: 升级 xxx
 ## 代码约定
 
 - 界面文案只保留中文和英文（`zh-CN` / `en-US`），新增文案需要同时补齐两种语言。
-- 不要提交 `node_modules/`、`dist/`、`release/`、`scripts/.shots/`、`target/` 等产物。
+- 不要提交 `node_modules/`、`dist/`、`release/`、`src-tauri/target/` 等产物。
 - 不保留 `_old`、`_bak`、`legacy` 命名和注释掉的旧代码；未使用的 import、变量、函数请一并清理。
 - 遵循现有目录结构：界面组件放 `src/components/`，与界面无关的逻辑放 `src/lib/`，样式放 `src/styles/`。
 - 交互改动请附截图或录屏（GIF 即可）。

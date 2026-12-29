@@ -123,14 +123,14 @@ export function collectMatches(root: HTMLElement | null, keyword: string, option
 }
 
 export function paintMatches(ranges: Range[], active: number) {
-  setHighlight('weft-find', ranges)
+  setHighlight('m-find', ranges)
   const current = ranges[active]
-  setHighlight('weft-find-active', current ? [current] : [])
+  setHighlight('m-find-active', current ? [current] : [])
 }
 
 export function clearMatches() {
-  removeHighlight('weft-find')
-  removeHighlight('weft-find-active')
+  removeHighlight('m-find')
+  removeHighlight('m-find-active')
 }
 
 /** 找到离视口中心最近的一处命中，用作打开时的当前项 */

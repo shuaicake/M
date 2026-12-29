@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { useWeft } from '../store'
+import { useM } from '../store'
 import { bridge, isDesktop } from '../lib/bridge'
 import { Icon, type IconName } from './Icons'
 import type { EditorMode, ImageDirMode, ImagePathMode, ThemeMode } from '../types'
@@ -142,10 +142,10 @@ function SettingsToggle({
 }
 
 export function SettingsDialog() {
-  const open = useWeft((state) => state.settingsOpen)
-  const settings = useWeft((state) => state.settings)
-  const updateSettings = useWeft((state) => state.updateSettings)
-  const setSettingsOpen = useWeft((state) => state.setSettingsOpen)
+  const open = useM((state) => state.settingsOpen)
+  const settings = useM((state) => state.settings)
+  const updateSettings = useM((state) => state.updateSettings)
+  const setSettingsOpen = useM((state) => state.setSettingsOpen)
   const [section, setSection] = useState<SectionId>('general')
   const [info, setInfo] = useState<{ version: string; electron: string; userData: string } | null>(null)
 
@@ -398,7 +398,7 @@ export function SettingsDialog() {
                         className="settings__btn settings__btn--accent"
                         onClick={async () => {
                           if (!isDesktop) {
-                            useWeft.getState().showToast('浏览器预览无法选文件夹，请使用桌面版 M', 'info')
+                            useM.getState().showToast('浏览器预览无法选文件夹，请使用桌面版 M', 'info')
                             return
                           }
                           setSettingsOpen(false)
@@ -410,7 +410,7 @@ export function SettingsDialog() {
                             if (dir) await updateSettings({ customImageDir: dir })
                           } catch (error) {
                             console.error('[settings] pickDir', error)
-                            useWeft.getState().showToast('打开文件夹选择器失败', 'error')
+                            useM.getState().showToast('打开文件夹选择器失败', 'error')
                           } finally {
                             setSettingsOpen(true)
                           }

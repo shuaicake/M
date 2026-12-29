@@ -31,7 +31,7 @@ export function installHeadingRowHover(view: EditorView) {
         break
       }
     }
-    const btn = match?.querySelector<HTMLElement>('.weft-fold-toggle') ?? null
+    const btn = match?.querySelector<HTMLElement>('.m-fold-toggle') ?? null
     if (btn !== activeBtn) {
       clearActive()
       activeBtn = btn

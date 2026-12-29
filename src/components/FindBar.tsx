@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { useWeft } from '../store'
+import { useM } from '../store'
 import {
   clearMatches,
   collectMatches,
@@ -26,18 +26,18 @@ function wordPattern(source: string) {
 }
 
 export function FindBar() {
-  const query = useWeft((state) => state.findQuery)
-  const setFindQuery = useWeft((state) => state.setFindQuery)
-  const closeFind = useWeft((state) => state.closeFind)
-  const findReplace = useWeft((state) => state.findReplace)
-  const setFindReplace = useWeft((state) => state.setFindReplace)
-  const replaceText = useWeft((state) => state.findReplaceText)
-  const setReplaceText = useWeft((state) => state.setFindReplaceText)
-  const findOptions = useWeft((state) => state.findOptions)
-  const setFindOptions = useWeft((state) => state.setFindOptions)
-  const activePath = useWeft((state) => state.activePath)
-  const findFocusToken = useWeft((state) => state.findFocusToken)
-  const mode = useWeft((state) => state.settings.editorMode)
+  const query = useM((state) => state.findQuery)
+  const setFindQuery = useM((state) => state.setFindQuery)
+  const closeFind = useM((state) => state.closeFind)
+  const findReplace = useM((state) => state.findReplace)
+  const setFindReplace = useM((state) => state.setFindReplace)
+  const replaceText = useM((state) => state.findReplaceText)
+  const setReplaceText = useM((state) => state.setFindReplaceText)
+  const findOptions = useM((state) => state.findOptions)
+  const setFindOptions = useM((state) => state.setFindOptions)
+  const activePath = useM((state) => state.activePath)
+  const findFocusToken = useM((state) => state.findFocusToken)
+  const mode = useM((state) => state.settings.editorMode)
 
   const inputRef = useRef<HTMLInputElement>(null)
   const barRef = useRef<HTMLDivElement>(null)
@@ -119,7 +119,7 @@ export function FindBar() {
       if (!replaced) return
     } else {
       // 源码模式下没有 ProseMirror 视图，直接改 markdown 文本
-      const state = useWeft.getState()
+      const state = useM.getState()
       const doc = state.docs.find((item) => item.path === state.activePath)
       if (!doc) return
       let source = regexp ? needle : needle.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -258,12 +258,12 @@ export function FindBar() {
         return
       }
       if (
-        matchesAction(useWeft.getState().settings, event, 'findNext') ||
-        matchesAction(useWeft.getState().settings, event, 'findPrev')
+        matchesAction(useM.getState().settings, event, 'findNext') ||
+        matchesAction(useM.getState().settings, event, 'findPrev')
       ) {
         event.preventDefault()
         event.stopPropagation()
-        moveRef.current(matchesAction(useWeft.getState().settings, event, 'findPrev') ? -1 : 1)
+        moveRef.current(matchesAction(useM.getState().settings, event, 'findPrev') ? -1 : 1)
       }
     }
     window.addEventListener('keydown', onKey, true)

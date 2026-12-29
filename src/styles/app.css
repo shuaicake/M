@@ -582,7 +582,7 @@ textarea {
   color: var(--text-2);
 }
 
-::highlight(weft-find) {
+::highlight(m-find) {
   background-color: var(--accent-soft);
   color: inherit;
   text-decoration: underline;
@@ -591,7 +591,7 @@ textarea {
   text-underline-offset: 2px;
 }
 
-::highlight(weft-find-active) {
+::highlight(m-find-active) {
   background-color: color-mix(in srgb, var(--accent) 32%, transparent);
   color: inherit;
   text-decoration: underline;
@@ -1317,9 +1317,9 @@ textarea {
   overflow-x: auto;
 }
 
-/* ---------------- weft mermaid ---------------- */
+/* ---------------- m mermaid ---------------- */
 
-.weft-mermaid {
+.m-mermaid {
   position: relative;
   display: block;
   width: 100%;
@@ -1334,7 +1334,7 @@ textarea {
   overflow-y: auto;
 }
 
-.weft-mermaid svg {
+.m-mermaid svg {
   max-width: 100%;
   height: auto;
   display: block;
@@ -1343,15 +1343,15 @@ textarea {
 }
 
 /* 未完成 fit 前不展示 Mermaid 原生像素尺寸，避免「先巨大再缩回」 */
-.weft-mermaid[data-state='ready']:not([data-weft-fit='1']) svg {
+.m-mermaid[data-state='ready']:not([data-m-fit='1']) svg {
   visibility: hidden;
 }
 
-.weft-mermaid[data-state='ready']:not([data-weft-fit='1']) {
+.m-mermaid[data-state='ready']:not([data-m-fit='1']) {
   min-height: 3.5rem;
 }
 
-.weft-mermaid.is-loading {
+.m-mermaid.is-loading {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1360,14 +1360,14 @@ textarea {
   letter-spacing: 0.06em;
 }
 
-.weft-mermaid-loading {
+.m-mermaid-loading {
   padding: 34px 0;
   color: var(--text-3);
   font-size: 12px;
   letter-spacing: 0.08em;
 }
 
-.weft-mermaid__bar {
+.m-mermaid__bar {
   position: absolute;
   top: 8px;
   right: 8px;
@@ -1385,12 +1385,12 @@ textarea {
   z-index: 3;
 }
 
-.weft-mermaid:hover .weft-mermaid__bar,
-.weft-mermaid:focus-within .weft-mermaid__bar {
+.m-mermaid:hover .m-mermaid__bar,
+.m-mermaid:focus-within .m-mermaid__bar {
   opacity: 1;
 }
 
-.weft-mermaid__bar button {
+.m-mermaid__bar button {
   padding: 3px 8px;
   border-radius: 4px;
   font-size: 11.5px;
@@ -1398,13 +1398,13 @@ textarea {
   transition: background var(--fast), color var(--fast);
 }
 
-.weft-mermaid__bar button:hover {
+.m-mermaid__bar button:hover {
   background: var(--accent-soft);
   color: var(--accent);
 }
 
 /* 错误态：紧凑贴在源码下方，不参与居中、不占固定高度 */
-.weft-mermaid[data-state='error'] {
+.m-mermaid[data-state='error'] {
   display: block;
   min-height: 0;
   height: auto;
@@ -1414,7 +1414,7 @@ textarea {
   white-space: normal;
 }
 
-.weft-mermaid__error {
+.m-mermaid__error {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -1427,7 +1427,7 @@ textarea {
   font-size: 0;
 }
 
-.weft-mermaid__error-title {
+.m-mermaid__error-title {
   font-weight: 600;
   font-size: 12.5px;
   line-height: 1.5;
@@ -1435,7 +1435,7 @@ textarea {
   white-space: normal;
 }
 
-.weft-mermaid__error-body {
+.m-mermaid__error-body {
   margin: 0;
   font-family: var(--font-mono);
   font-size: 11px;
@@ -1445,7 +1445,7 @@ textarea {
   opacity: 0.8;
 }
 
-.weft-mermaid__fix {
+.m-mermaid__fix {
   margin-top: 2px;
   padding: 2px 10px;
   border-radius: 6px;
@@ -1458,7 +1458,7 @@ textarea {
 
 /* ---- 图片大图预览：复用 mermaid 灯箱的缩放 / 平移骨架 ---- */
 
-.weft-lightbox__stage img {
+.m-lightbox__stage img {
   display: block;
   max-width: none;
   max-height: none;
@@ -1469,7 +1469,7 @@ textarea {
   box-shadow: var(--shadow-3);
 }
 
-.weft-lightbox {
+.m-lightbox {
   position: fixed;
   inset: 0;
   z-index: 12000;
@@ -1481,7 +1481,7 @@ textarea {
   animation: fade-in 200ms var(--ease);
 }
 
-.weft-lightbox__viewport {
+.m-lightbox__viewport {
   position: absolute;
   inset: 32px 0 72px;
   overflow: hidden;
@@ -1492,12 +1492,12 @@ textarea {
   cursor: grab;
 }
 
-.weft-lightbox__viewport.is-dragging {
+.m-lightbox__viewport.is-dragging {
   cursor: grabbing;
   user-select: none;
 }
 
-.weft-lightbox__stage {
+.m-lightbox__stage {
   position: absolute;
   left: 0;
   top: 0;
@@ -1511,7 +1511,7 @@ textarea {
   transform-origin: 0 0;
 }
 
-.weft-lightbox__stage svg {
+.m-lightbox__stage svg {
   display: block;
   margin: 0;
   max-width: none;
@@ -1520,7 +1520,7 @@ textarea {
   text-rendering: geometricPrecision;
 }
 
-.weft-lightbox__dock {
+.m-lightbox__dock {
   position: absolute;
   left: 0;
   right: 0;
@@ -1531,7 +1531,7 @@ textarea {
   background: linear-gradient(to top, color-mix(in srgb, var(--bg-deep) 92%, transparent) 0%, transparent 100%);
 }
 
-.weft-lightbox__path {
+.m-lightbox__path {
   pointer-events: auto;
   box-sizing: border-box;
   width: fit-content;
@@ -1551,21 +1551,21 @@ textarea {
   user-select: text;
 }
 
-.weft-lightbox__path[hidden] {
+.m-lightbox__path[hidden] {
   display: none;
 }
 
-.weft-lightbox__path.is-local {
+.m-lightbox__path.is-local {
   cursor: pointer;
 }
 
-.weft-lightbox__path.is-local:hover {
+.m-lightbox__path.is-local:hover {
   color: var(--accent);
   border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
   background: var(--accent-soft);
 }
 
-.weft-lightbox__bar {
+.m-lightbox__bar {
   pointer-events: auto;
   box-sizing: border-box;
   width: min(880px, calc(100vw - 28px));
@@ -1581,7 +1581,7 @@ textarea {
   box-shadow: var(--shadow-2);
 }
 
-.weft-lightbox__zoom-group {
+.m-lightbox__zoom-group {
   display: flex;
   align-items: center;
   gap: 1px;
@@ -1591,7 +1591,7 @@ textarea {
   border: 1px solid var(--border);
 }
 
-.weft-lightbox__zoom-group button {
+.m-lightbox__zoom-group button {
   width: 30px;
   height: 28px;
   padding: 0;
@@ -1602,13 +1602,13 @@ textarea {
   transition: background var(--fast), color var(--fast);
 }
 
-.weft-lightbox__zoom-group button:hover {
+.m-lightbox__zoom-group button:hover {
   background: var(--accent-soft);
   color: var(--accent);
 }
 
 /* 旋转 / 镜像按钮组：与缩放组同款圆角胶囊，和缩放条同排 */
-.weft-lightbox__transform {
+.m-lightbox__transform {
   display: flex;
   align-items: center;
   gap: 4px;
@@ -1618,7 +1618,7 @@ textarea {
   border: 1px solid var(--border);
 }
 
-.weft-lightbox__chip {
+.m-lightbox__chip {
   height: 32px;
   padding: 0 12px;
   border-radius: 999px;
@@ -1630,34 +1630,34 @@ textarea {
   transition: background var(--fast), color var(--fast), border-color var(--fast);
 }
 
-.weft-lightbox__chip:hover {
+.m-lightbox__chip:hover {
   color: var(--accent);
   border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
   background: var(--accent-soft);
 }
 
 /* 胶囊组里的 chip 去掉自身描边，避免按钮和容器边框叠成双线 */
-.weft-lightbox__transform .weft-lightbox__chip {
+.m-lightbox__transform .m-lightbox__chip {
   height: 28px;
   padding: 0 9px;
   border-color: transparent;
   background: transparent;
 }
 
-.weft-lightbox__transform .weft-lightbox__chip:hover {
+.m-lightbox__transform .m-lightbox__chip:hover {
   background: var(--accent-soft);
   border-color: transparent;
 }
 
 /* 镜像已生效：按钮高亮，一眼看出当前处于镜像状态 */
-.weft-lightbox__transform .weft-lightbox__chip.is-active {
+.m-lightbox__transform .m-lightbox__chip.is-active {
   color: var(--accent);
   background: var(--accent-soft);
   border-color: color-mix(in srgb, var(--accent) 45%, transparent);
   font-weight: 600;
 }
 
-.weft-lightbox__zoom {
+.m-lightbox__zoom {
   min-width: 52px;
   padding: 0 4px;
   text-align: center;
@@ -1666,7 +1666,7 @@ textarea {
   color: var(--text);
 }
 
-.weft-lightbox__hint {
+.m-lightbox__hint {
   margin: 0;
   display: flex;
   flex-wrap: nowrap;
@@ -1680,11 +1680,11 @@ textarea {
   color: var(--text-3);
 }
 
-.weft-lightbox__hint span {
+.m-lightbox__hint span {
   white-space: nowrap;
 }
 
-.weft-lightbox__hint kbd {
+.m-lightbox__hint kbd {
   display: inline-block;
   padding: 1px 5px;
   margin-right: 3px;
@@ -1697,11 +1697,11 @@ textarea {
   border: 1px solid var(--border);
 }
 
-.weft-lightbox__hint-esc {
+.m-lightbox__hint-esc {
   opacity: 0.85;
 }
 
-.weft-lightbox__close {
+.m-lightbox__close {
   width: 32px;
   height: 32px;
   border-radius: 9px;
@@ -1711,25 +1711,25 @@ textarea {
   transition: background var(--fast), color var(--fast);
 }
 
-.weft-lightbox__close:hover {
+.m-lightbox__close:hover {
   color: var(--text);
   background: var(--surface);
 }
 
 @media (max-width: 900px) {
-  .weft-lightbox__hint span[data-hint='drag'] {
+  .m-lightbox__hint span[data-hint='drag'] {
     display: none;
   }
 }
 
 @media (max-width: 780px) {
-  .weft-lightbox__hint span[data-hint='shift'] {
+  .m-lightbox__hint span[data-hint='shift'] {
     display: none;
   }
 }
 
 @media (max-width: 640px) {
-  .weft-lightbox__hint {
+  .m-lightbox__hint {
     display: none;
   }
 }
@@ -2144,8 +2144,8 @@ textarea {
   .toast,
   .palette-overlay,
   .ctx-menu,
-  .weft-lightbox,
-  .weft-mermaid__bar {
+  .m-lightbox,
+  .m-mermaid__bar {
     display: none !important;
   }
 
@@ -2168,7 +2168,7 @@ textarea {
     padding: 0 !important;
   }
 
-  .weft-mermaid {
+  .m-mermaid {
     border: 1px solid #e2dacb !important;
     background: #fcfaf5 !important;
     break-inside: avoid;
@@ -2215,7 +2215,7 @@ textarea {
   pointer-events: none;
 }
 
-.weft-flash {
+.m-flash {
   /* 挂进正文滚动容器（.editor-scroll，position:relative + overflow 裁切）里绝对定位：
      浮层只在正文区域显示，标题滚出视口时被裁掉，不会再盖到标签栏/标题栏上面。
      找不到容器时 JS 会退回 fixed 定位（position 由 JS 设置）。
@@ -2228,6 +2228,59 @@ textarea {
   background: color-mix(in srgb, var(--accent) 48%, transparent);
   box-shadow: inset 4px 0 0 var(--accent);
   will-change: opacity;
+}
+
+/* ---------------- CodeMirror 代码块语法着色（静态类，见 lib/code-highlight.ts） ------ */
+
+.m-tk-keyword {
+  color: var(--syntax-keyword);
+  font-weight: 600;
+}
+
+.m-tk-string {
+  color: var(--syntax-string);
+}
+
+.m-tk-number {
+  color: var(--syntax-number);
+}
+
+.m-tk-constant {
+  color: var(--syntax-constant);
+}
+
+.m-tk-comment {
+  color: var(--syntax-comment);
+  font-style: italic;
+}
+
+.m-tk-function {
+  color: var(--syntax-function);
+}
+
+.m-tk-def {
+  color: var(--syntax-constant);
+  font-weight: 600;
+}
+
+.m-tk-property {
+  color: var(--syntax-property);
+}
+
+.m-tk-type {
+  color: var(--syntax-type);
+}
+
+.m-tk-operator {
+  color: var(--syntax-operator);
+}
+
+.m-tk-meta {
+  color: var(--text-3);
+}
+
+.m-tk-invalid {
+  color: var(--danger);
 }
 
 /* ---------------- highlight.js in preview ---------------- */
@@ -2559,6 +2612,10 @@ body {
   height: 11px;
 }
 
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
 ::-webkit-scrollbar-thumb {
   background: color-mix(in srgb, var(--text-3) 42%, transparent);
   border: 3px solid transparent;
@@ -2569,6 +2626,74 @@ body {
 ::-webkit-scrollbar-thumb:hover {
   background: color-mix(in srgb, var(--text-2) 62%, transparent);
   background-clip: content-box;
+}
+
+/* ---- 悬浮滚动条（WorkBuddy 风格）：平时隐藏，鼠标进入编辑区或滚动时才出现 ----
+   纵向原生条宽度压成 0（不占正文宽度，也不会引起左右抖动），
+   由 lib/overlay-scrollbar.ts 在 body 上挂一个 .m-scroll-thumb 跟随滚动。
+   横向滚动条保留 8px 细条（代码块/表格横向溢出时用）。 */
+.m-overlay-scroll::-webkit-scrollbar {
+  width: 0;
+  height: 8px;
+  background: transparent;
+}
+
+.m-overlay-scroll::-webkit-scrollbar:vertical {
+  width: 0;
+}
+
+.m-overlay-scroll::-webkit-scrollbar:horizontal {
+  height: 8px;
+}
+
+.m-overlay-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.m-overlay-scroll::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text-3) 45%, transparent);
+  border-radius: 4px;
+}
+
+.m-overlay-scroll::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--text-2) 70%, transparent);
+}
+
+/* .editor-scroll 首帧起原生纵向滚动条就是 0 宽：不依赖 JS 挂 .m-overlay-scroll，
+   也不会被 React 重写 className 冲掉，杜绝打开页面/切模式时正文左右横跳 */
+.editor-scroll {
+  scrollbar-width: none;
+}
+
+.editor-scroll::-webkit-scrollbar:vertical {
+  width: 0 !important;
+  background: transparent;
+}
+
+.editor-scroll::-webkit-scrollbar:horizontal {
+  height: 8px;
+}
+
+.m-scroll-thumb {
+  position: fixed;
+  z-index: 60;
+  width: 6px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--text-3) 55%, transparent);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 180ms ease,
+    background 120ms ease;
+}
+
+.m-scroll-thumb.is-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.m-scroll-thumb:hover {
+  background: color-mix(in srgb, var(--text-2) 75%, transparent);
 }
 
 /* ================= sidebar segmented + outline tree + settings ================= */
@@ -2805,7 +2930,7 @@ body {
   justify-content: center;
   background: rgba(6, 7, 10, 0.52);
   backdrop-filter: blur(10px);
-  animation: weft-fade 150ms var(--ease);
+  animation: m-fade 150ms var(--ease);
 }
 
 .settings {
@@ -3628,7 +3753,7 @@ body {
   box-shadow: 0 1px 0 color-mix(in srgb, #fff 4%, transparent);
 }
 
-@keyframes weft-fade {
+@keyframes m-fade {
   from {
     opacity: 0;
   }
@@ -3669,14 +3794,8 @@ body {
   font-size: 11.5px;
 }
 
-/* ---- 文件树定位高亮 ----
-   淡入淡出靠 JS（store.ts → animateTreeFlash，WAAPI）控制，这里只声明底色与描边：
-   和正文标题高亮同一套节奏（淡入 180ms → 保持 → 淡出 420ms），不再用 keyframes 硬播。 */
-.tree-row.is-flash {
-  background: color-mix(in srgb, var(--accent) 26%, transparent);
-  box-shadow: inset 0 0 0 1px var(--accent);
-  will-change: opacity;
-}
+/* ---- 文件树定位高亮已移除：定位只滚动到目标行，靠 .is-active 表示当前文件，
+   不再做 opacity 闪烁动画（反复触发时偶尔把行留在透明状态，看起来像那一行消失）。 ---- */
 
 /* ---- 编辑器内：链接与路径需 Ctrl+点击 ---- */
 .live-md-editor .cm-md-link,
@@ -5570,7 +5689,7 @@ button.vp__chip:hover {
   position: relative;
 }
 
-.weft-fold-toggle {
+.m-fold-toggle {
   position: absolute;
   left: -20px;
   top: 0.12em;
@@ -5592,75 +5711,28 @@ button.vp__chip:hover {
     color 120ms ease;
 }
 
-.milkdown :is(h1, h2, h3, h4, h5, h6):hover .weft-fold-toggle,
-.weft-fold-toggle.is-collapsed {
+.milkdown :is(h1, h2, h3, h4, h5, h6):hover .m-fold-toggle,
+.m-fold-toggle.is-collapsed {
   opacity: 1;
 }
 
-.weft-fold-toggle:hover {
+.m-fold-toggle:hover {
   background: var(--hover);
   color: var(--text);
 }
 
-.weft-fold-toggle svg {
+.m-fold-toggle svg {
   transition: transform 140ms ease;
 }
 
-.weft-fold-toggle.is-collapsed svg {
+.m-fold-toggle.is-collapsed svg {
   transform: rotate(-90deg);
 }
 
-.weft-folded {
+.m-folded {
   display: none !important;
 }
 
-/* ---- 悬浮滚动条：隐藏占位的纵向原生条，用 overlay thumb 代替 ---- */
-.weft-overlay-scroll::-webkit-scrollbar {
-  width: 0;
-  height: 8px;
-  background: transparent;
-}
-
-.weft-overlay-scroll::-webkit-scrollbar:vertical {
-  width: 0;
-}
-
-.weft-overlay-scroll::-webkit-scrollbar:horizontal {
-  height: 8px;
-}
-
-.weft-overlay-scroll::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.weft-overlay-scroll::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--text-3) 38%, transparent);
-  border-radius: 4px;
-}
-
-.weft-overlay-scroll::-webkit-scrollbar-thumb:hover {
-  background: color-mix(in srgb, var(--text-2) 62%, transparent);
-}
-
-.weft-scroll-thumb {
-  position: fixed;
-  z-index: 60;
-  width: 6px;
-  border-radius: 3px;
-  background: color-mix(in srgb, var(--text-3) 45%, transparent);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 150ms ease;
-}
-
-.weft-scroll-thumb.is-visible {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.weft-scroll-thumb:hover {
-  background: color-mix(in srgb, var(--text-2) 72%, transparent);
-}
 
 /* ---------------- 打开文件夹：在哪个窗口 ---------------- */
 

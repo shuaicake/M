@@ -1,3 +1,4 @@
+import '../lib/bridge/install'
 import { Component, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './capture.css'
@@ -15,7 +16,7 @@ class Guard extends Component<{ children: ReactNode }, { error: string }> {
         <div className="cap-root">
           <div className="cap-fatal">
             <p>{this.state.error}</p>
-            <button type="button" onClick={() => void window.weft?.capture.close()}>
+            <button type="button" onClick={() => void window.m?.capture.close()}>
               关闭截图
             </button>
           </div>

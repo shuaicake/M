@@ -7,19 +7,19 @@ import {
   collectSearchMatches,
   codeFileExtensions,
   loadCodeLanguage,
-  setWeftSearch,
-  weftSearchField,
+  setMSearch,
+  mSearchField,
 } from '../lib/cm/code-file-setup'
 import { setCodeEditorStatus } from '../lib/code-editor-status'
 import { registerCodeEditor, unregisterCodeEditor } from '../lib/code-editor-registry'
 import { matchesAction } from '../lib/keymap'
-import { useWeft } from '../store'
+import { useM } from '../store'
 import { Icon } from './Icons'
 
 const scrollMemory = new Map<string, number>()
 
 /** 折叠状态按文件持久化（行号），重开文件时自动还原 */
-const FOLD_STORE_KEY = 'weft:folded-lines'
+const FOLD_STORE_KEY = 'm:folded-lines'
 
 function loadFoldStore(): Record<string, number[]> {
   try {
@@ -94,14 +94,14 @@ export function CodeFileEditor({ path, content, active = true, onChange }: Props
 
   // 自绘查找条：Ctrl+F 查找、Ctrl+R 替换；开关与关键词状态和 Markdown 共享（store）
   const [findOpen, setFindOpen] = useState(false)
-  const query = useWeft((state) => state.findQuery)
-  const setQuery = useWeft((state) => state.setFindQuery)
-  const replaceText = useWeft((state) => state.findReplaceText)
-  const setReplaceText = useWeft((state) => state.setFindReplaceText)
-  const showReplace = useWeft((state) => state.findReplace)
-  const setShowReplace = useWeft((state) => state.setFindReplace)
-  const findOptions = useWeft((state) => state.findOptions)
-  const setFindOptions = useWeft((state) => state.setFindOptions)
+  const query = useM((state) => state.findQuery)
+  const setQuery = useM((state) => state.setFindQuery)
+  const replaceText = useM((state) => state.findReplaceText)
+  const setReplaceText = useM((state) => state.setFindReplaceText)
+  const showReplace = useM((state) => state.findReplace)
+  const setShowReplace = useM((state) => state.setFindReplace)
+  const findOptions = useM((state) => state.findOptions)
+  const setFindOptions = useM((state) => state.setFindOptions)
   const { caseSensitive, regexp, wholeWord } = findOptions
   const [hasScope, setHasScope] = useState(false)
   const [inSelection, setInSelection] = useState(false)
@@ -112,7 +112,7 @@ export function CodeFileEditor({ path, content, active = true, onChange }: Props
   findStateRef.current = { open: findOpen }
 
   const syncMatchStats = (view: EditorView) => {
-    const spec = view.state.field(weftSearchField, false)
+    const spec = view.state.field(mSearchField, false)
     const matches = spec ? collectSearchMatches(view.state, spec) : []
     setMatchCount(matches.length)
     const sel = view.state.selection.main
@@ -125,7 +125,7 @@ export function CodeFileEditor({ path, content, active = true, onChange }: Props
     const view = viewRef.current
     if (view) {
       view.dispatch({
-        effects: setWeftSearch.of({ query: '', inSelection: false, scope: null }),
+        effects: setMSearch.of({ query: '', inSelection: false, scope: null }),
       })
       view.focus()
     }
@@ -136,7 +136,7 @@ export function CodeFileEditor({ path, content, active = true, onChange }: Props
   const stepMatch = (dir: 1 | -1) => {
     const view = viewRef.current
     if (!view) return
-    const spec = view.state.field(weftSearchField, false)
+    const spec = view.state.field(mSearchField, false)
     const matches = spec ? collectSearchMatches(view.state, spec) : []
     if (!matches.length) return
     const sel = view.state.selection.main
@@ -160,7 +160,7 @@ export function CodeFileEditor({ path, content, active = true, onChange }: Props
   const runReplace = (all: boolean) => {
     const view = viewRef.current
     if (!view) return
-    const spec = view.state.field(weftSearchField, false)
+    const spec = view.state.field(mSearchField, false)
     if (!spec) return
     const matches = collectSearchMatches(view.state, spec)
     if (!matches.length) return
@@ -193,7 +193,7 @@ export function CodeFileEditor({ path, content, active = true, onChange }: Props
   const openFind = (withReplace: boolean) => {
     const view = viewRef.current
     if (!view) return
-    const state = useWeft.getState()
+    const state = useM.getState()
     // 新开一轮时清空关键词/替换文本（选中文本会随后带入）；已开着时只切换形态
     if (!findStateRef.current.open) {
       state.setFindQuery('')
@@ -209,7 +209,7 @@ export function CodeFileEditor({ path, content, active = true, onChange }: Props
     setInSelection(selected && withReplace)
     setFindOpen(true)
     view.dispatch({
-      effects: setWeftSearch.of({
+      effects: setMSearch.of({
         scope: selected ? { from: sel.from, to: sel.to } : null,
         inSelection: selected && withReplace,
       }),
@@ -268,7 +268,7 @@ export function CodeFileEditor({ path, content, active = true, onChange }: Props
     // 捕获阶段接管查找快捷键：快捷键可在设置里改；F3 上下一个
     const onKeyDown = (event: KeyboardEvent) => {
       if (!activeRef.current) return
-      const settings = useWeft.getState().settings
+      const settings = useM.getState().settings
       const wantFind = matchesAction(settings, event, 'find')
       const wantReplace = matchesAction(settings, event, 'replace')
       if (wantFind || wantReplace) {
@@ -335,7 +335,7 @@ export function CodeFileEditor({ path, content, active = true, onChange }: Props
     if (!view) return
     if (!findOpen) return
     view.dispatch({
-      effects: setWeftSearch.of({
+      effects: setMSearch.of({
         query,
         replace: replaceText,
         caseSensitive,

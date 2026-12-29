@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Icon } from './Icons'
 import { bridge } from '../lib/bridge'
-import { useWeft } from '../store'
+import { useM } from '../store'
 
 /**
  * 从系统资源管理器把文件 / 文件夹拖进窗口打开。
@@ -65,12 +65,12 @@ export function FileDropOverlay() {
       const files = Array.from(event.dataTransfer?.files ?? [])
       const paths = files.map((file) => bridge.file.pathForFile(file)).filter(Boolean)
       if (!paths.length) {
-        useWeft
+        useM
           .getState()
           .showToast('拿不到文件路径，改用「打开文件」试试', 'error')
         return
       }
-      void useWeft.getState().openDroppedPaths(paths)
+      void useM.getState().openDroppedPaths(paths)
     }
 
     // 全部挂在 window 的捕获阶段：编辑器内部的 drop 处理器都在冒泡阶段，

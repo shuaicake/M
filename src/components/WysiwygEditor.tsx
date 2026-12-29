@@ -18,6 +18,7 @@ import {
   TextSelection,
   type Command,
   type EditorState as ProseEditorState,
+  type Transaction,
 } from '@milkdown/kit/prose/state'
 import { deleteSelection, joinBackward, lift, setBlockType, toggleMark, wrapIn } from '@milkdown/kit/prose/commands'
 import { keymap as proseKeymap } from '@milkdown/kit/prose/keymap'
@@ -44,9 +45,9 @@ import {
   goToNextCell,
   isInTable,
 } from '@milkdown/kit/prose/tables'
-import { setWeftProseViewGetter } from '../lib/cm/code-block-setup'
+import { setMProseViewGetter } from '../lib/cm/code-block-setup'
 import { openMarkdownLink } from '../lib/link-open'
-import { weftProseCaretPlugin } from '../lib/prose-caret'
+import { mProseCaretPlugin } from '../lib/prose-caret'
 import { runCmMenuAction } from '../lib/cm/menu-actions'
 import { bridge } from '../lib/bridge'
 import { openImageLightbox } from '../lib/image-lightbox'
@@ -114,14 +115,14 @@ import {
   nudgeBlockHandle,
   pruneOrphanBlockHandles,
   TABLE_CORNER_LIFT,
-  weftBlockHandleFloating,
-  weftBlockHandlePlacement,
-  weftBlockHandlePosition,
-  weftBlockNodesFilter,
-} from '../lib/weft-block-handle'
-import { createWeftHistorySyncPlugin } from '../lib/prose-history-sync'
-import { WeftInlineMathTooltip } from '../lib/inline-math-tooltip'
-import { createWeftSelectionSpanPlugin } from '../lib/prose-selection-span'
+  mBlockHandleFloating,
+  mBlockHandlePlacement,
+  mBlockHandlePosition,
+  mBlockNodesFilter,
+} from '../lib/milkdown-block-handle'
+import { createMHistorySyncPlugin } from '../lib/prose-history-sync'
+import { MInlineMathTooltip } from '../lib/inline-math-tooltip'
+import { createMSelectionSpanPlugin } from '../lib/prose-selection-span'
 import { DIAGRAM_PRESETS } from '../lib/diagrams'
 import {
   refreshMermaid,
@@ -129,24 +130,24 @@ import {
   initialVisualPreviewShell,
   holdMermaidScanDuring,
   touchSplitPaneVisualShells,
-  isWeftVisualCodeBlock,
+  isMVisualCodeBlock,
   toggleVisualBlockSourceEdit,
 } from '../lib/mermaid'
 import { immutableMarkdownFingerprint } from '../lib/markdown-patch'
 import { registerProseView, unregisterProseView } from '../lib/prose-registry'
-import { installWeftBlankClick } from '../lib/prose-blank-click'
+import { installMBlankClick } from '../lib/prose-blank-click'
 import { installHeadingRowHover } from '../lib/prose-heading-hover'
 import { collapsedHeadingRange, createHeadingFoldPlugin, headingFoldKey } from '../lib/prose-heading-fold'
 import { codeFoldKey, createCodeFoldPlugin } from '../lib/prose-code-fold'
 import { collectEmbeddedVideos, createVideoBlockPlugin, sameEmbeddedVideos } from '../lib/prose-video-block'
 import { isVideoPathLike } from '../lib/prose-video-block'
-import { patchVideoImageBlockSchema, weftVideoRemarkPlugin } from '../lib/milkdown-video-schema'
+import { patchVideoImageBlockSchema, mVideoRemarkPlugin } from '../lib/milkdown-video-schema'
 import { EmbeddedVideo } from './EmbeddedVideo'
 import { markSplitScrollMapDirtyDebounced } from '../lib/split-scroll-map-events'
 import { codeBlockConfig } from '@milkdown/kit/component/code-block'
 import { blockConfig } from '@milkdown/kit/plugin/block'
 import { installMilkdownSplitCodeBlockFix } from '../lib/milkdown-code-block-split'
-import { useWeft } from '../store'
+import { useM } from '../store'
 import { EditorMenu, SelectionToolbar, type EditorAction, type SelectionAnchor } from './EditorMenu'
 import { ContextMenu } from './ContextMenu'
 import { NameDialog } from './NameDialog'
@@ -154,6 +155,10 @@ import { getMarkdown } from '@milkdown/kit/utils'
 
 // 放在编辑器的懒加载模块里：入口不再为这个补丁提前拉取 crepe / codemirror
 installMilkdownSplitCodeBlockFix()
+
+// 语言包（@codemirror/language-data）是动态 import：在模块求值时就并行发起，
+// 编辑器初始化里 await loadEditorLanguages() 直接拿缓存的 promise，少等一次串行加载。
+void loadEditorLanguages()
 
 const scrollMemory = new Map<string, number>()
 
@@ -177,7 +182,7 @@ function wrapCodeBlockRenderPreview(
 }
 
 import {
-  applyWeftCodeBlockMirrorTheme,
+  applyMCodeBlockMirrorTheme,
   codeBlockTheme,
   codeMirrorOfBlock,
   languageNameMatches,
@@ -186,8 +191,8 @@ import {
   syncCodeBlockLanguageLabels,
   syncCodeFoldButtons,
   toggleCodeComment,
-  weftCodeBlockExtensionPack,
-} from '../lib/weft-code-block-cm'
+  mCodeBlockExtensionPack,
+} from '../lib/milkdown-code-block'
 import {
   currentCellIndex,
   locateTable,
@@ -202,6 +207,45 @@ import { hintSelectAllNext, selectAllSteps, snapTextPos, type SelectStep } from 
 import { mimeOf, readAsDataURL } from '../lib/image-data'
 import { activeEditorActions } from '../lib/prose-active-actions'
 import { TableIcon } from './TableIcon'
+
+/**
+ * Ctrl+A 选到「整张表格」层级（CellSelection 覆盖全表）后按 Backspace / Delete：
+ * 删掉整个表格节点，而不是只清空单元格内容（ProseMirror 默认对 CellSelection 的行为是
+ * 清内容、留一个空表格框）。只选了部分单元格时返回 false，仍按默认方式清空内容。
+ */
+function deleteWholeSelectedTable(
+  state: ProseEditorState,
+  dispatch: ((tr: Transaction) => void) | undefined
+): boolean {
+  const sel = state.selection
+  if (!(sel instanceof CellSelection)) return false
+  const $anchor = sel.$anchorCell
+  let tableDepth = -1
+  for (let depth = $anchor.depth; depth > 0; depth -= 1) {
+    if ($anchor.node(depth).type.name === 'table') {
+      tableDepth = depth
+      break
+    }
+  }
+  if (tableDepth < 0) return false
+  const table = $anchor.node(tableDepth)
+  const tableStart = $anchor.start(tableDepth)
+  const map = TableMap.get(table)
+  const rect = map.rectBetween($anchor.pos - tableStart, sel.$headCell.pos - tableStart)
+  const whole = rect.left === 0 && rect.top === 0 && rect.right === map.width && rect.bottom === map.height
+  if (!whole) return false
+  if (!dispatch) return true
+  const from = $anchor.before(tableDepth)
+  const to = $anchor.after(tableDepth)
+  const tr = state.tr.delete(from, to)
+  if (tr.doc.childCount === 0 || tr.doc.content.size === 0) {
+    // 整篇只有这一张表：删完补一个空段落，否则文档无块可落光标
+    tr.insert(0, state.schema.nodes.paragraph.create())
+  }
+  tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(from, tr.doc.content.size))))
+  dispatch(tr.scrollIntoView())
+  return true
+}
 
 /** 指针离开图片后，滚动静默再多保持这么久（PM 的 flush 是异步的，可能晚一拍） */
 const IMAGE_HOVER_LINGER_MS = 400
@@ -284,7 +328,7 @@ export function WysiwygEditor({
   const lastSplitApplyRef = useRef(0)
   const crepeRef = useRef<Crepe | null>(null)
   const [ready, setReady] = useState(false)
-  const uiTheme = useWeft((s) => s.theme)
+  const uiTheme = useM((s) => s.theme)
   const [tableBar, setTableBar] = useState<{
     left: number
     top: number
@@ -314,7 +358,7 @@ export function WysiwygEditor({
   /** 右键菜单若来自代码块，记下那一个 CodeMirror，动作要作用在它上面 */
   const menuCmRef = useRef<EditorView | null>(null)
   /** 行内公式源码浮层实例：Esc 取消时用它记下的撤销栈快照整体回滚 */
-  const inlineMathRef = useRef<WeftInlineMathTooltip | null>(null)
+  const inlineMathRef = useRef<MInlineMathTooltip | null>(null)
   /**
    * 行内公式源码编辑会话：期间 PM 的实时写回不往 store 发（避免把草稿记进统一历史），
    * 提交（Enter / 失焦）时由 mathFlushRef 一次性发出最终 markdown；取消（Esc）什么都不发。
@@ -547,10 +591,10 @@ export function WysiwygEditor({
     /** 程序化关菜单时抑制 onPickerOpen，否则 click 会把下拉又打开 */
     const closeLanguageButton = (button: HTMLButtonElement) => {
       if (button.dataset.expanded !== 'true') return
-      button.dataset.weftPickerSuppressOpen = '1'
+      button.dataset.mPickerSuppressOpen = '1'
       button.click()
       window.requestAnimationFrame(() => {
-        delete button.dataset.weftPickerSuppressOpen
+        delete button.dataset.mPickerSuppressOpen
       })
     }
     const closePicker = (picker: HTMLElement) => {
@@ -591,7 +635,7 @@ export function WysiwygEditor({
     const pickerFromTarget = (target: HTMLElement) => {
       const inPicker = target.closest<HTMLElement>('.milkdown .language-picker')
       if (inPicker) return inPicker
-      if (target.classList.contains('weft-lang-inline')) {
+      if (target.classList.contains('m-lang-inline')) {
         return target.parentElement?.querySelector<HTMLElement>('.language-picker') ?? null
       }
       return null
@@ -636,26 +680,26 @@ export function WysiwygEditor({
         hidden.value = ''
         hidden.dispatchEvent(new Event('input', { bubbles: true }))
       }
-      if (picker.dataset.weftFilterWatch !== '1') {
-        picker.dataset.weftFilterWatch = '1'
+      if (picker.dataset.mFilterWatch !== '1') {
+        picker.dataset.mFilterWatch = '1'
         const observer = new MutationObserver(() => {
-          if (picker.dataset.weftFiltering === '1') return
+          if (picker.dataset.mFiltering === '1') return
           const button = picker.parentElement?.querySelector<HTMLButtonElement>('.language-button')
           const inline = button ? inlineLangInput(button) : null
-          picker.dataset.weftFiltering = '1'
+          picker.dataset.mFiltering = '1'
           applyLanguageFilterUI(picker, inline?.value ?? '')
-          picker.dataset.weftFiltering = '0'
+          picker.dataset.mFiltering = '0'
         })
         observer.observe(picker, { childList: true, subtree: true })
       }
-      picker.dataset.weftFiltering = '1'
+      picker.dataset.mFiltering = '1'
       applyLanguageFilterUI(picker, query)
-      picker.dataset.weftFiltering = '0'
+      picker.dataset.mFiltering = '0'
       window.requestAnimationFrame(() => {
         if (!picker.isConnected) return
-        picker.dataset.weftFiltering = '1'
+        picker.dataset.mFiltering = '1'
         applyLanguageFilterUI(picker, query)
-        picker.dataset.weftFiltering = '0'
+        picker.dataset.mFiltering = '0'
       })
     }
 
@@ -670,7 +714,7 @@ export function WysiwygEditor({
     const lockLanguageButtonWidth = (button: HTMLButtonElement) => {
       const width = Math.round(button.getBoundingClientRect().width)
       if (width <= 0) return
-      button.dataset.weftLangWidth = String(width)
+      button.dataset.mLangWidth = String(width)
       button.style.width = `${width}px`
       button.style.minWidth = `${width}px`
       button.style.maxWidth = `${width}px`
@@ -680,7 +724,7 @@ export function WysiwygEditor({
       button.style.removeProperty('width')
       button.style.removeProperty('min-width')
       button.style.removeProperty('max-width')
-      delete button.dataset.weftLangWidth
+      delete button.dataset.mLangWidth
     }
 
     const placeInlineOverButton = (button: HTMLButtonElement, input: HTMLInputElement) => {
@@ -703,7 +747,7 @@ export function WysiwygEditor({
       input?.remove()
       langInlineMap.delete(button)
       langDrafts.delete(button)
-      delete button.dataset.weftEditing
+      delete button.dataset.mEditing
       unlockLanguageButtonWidth(button)
     }
 
@@ -765,13 +809,13 @@ export function WysiwygEditor({
       let input = inlineLangInput(button)
       const draft = langDrafts.get(button)
       // 语言为空时输入框从空开始（"Text" 只是展示占位，不是真的语言）
-      const blockLang = button.closest<HTMLElement>('.milkdown-code-block')?.dataset.weftLang
+      const blockLang = button.closest<HTMLElement>('.milkdown-code-block')?.dataset.mLang
       const current = draft?.value ?? (blockLang === '' ? '' : readLanguageButtonLabel(button))
       const isNew = !input
       if (!input) {
         input = document.createElement('input')
         input.type = 'text'
-        input.className = 'weft-lang-inline'
+        input.className = 'm-lang-inline'
         input.spellcheck = false
         input.autocomplete = 'off'
         input.setAttribute('aria-label', '代码块语言')
@@ -800,7 +844,7 @@ export function WysiwygEditor({
         input.addEventListener('mousedown', (event) => event.stopPropagation())
       }
       lockLanguageButtonWidth(button)
-      button.dataset.weftEditing = '1'
+      button.dataset.mEditing = '1'
       input.value = current
       placeInlineOverButton(button, input)
       if (isNew) syncPickerFilter(picker, current)
@@ -890,7 +934,7 @@ export function WysiwygEditor({
       const button = picker.parentElement?.querySelector<HTMLButtonElement>('.language-button')
       const inline = button ? inlineLangInput(button) : null
 
-      if (target.classList.contains('weft-lang-inline')) {
+      if (target.classList.contains('m-lang-inline')) {
         if (event.key === 'ArrowDown' && items.length) {
           event.preventDefault()
           event.stopPropagation()
@@ -971,7 +1015,7 @@ export function WysiwygEditor({
     const onLanguageButtonDown = (event: Event) => {
       const target = event.target as HTMLElement | null
       const button = target?.closest<HTMLButtonElement>('.milkdown .language-button')
-      if (!button || target?.classList.contains('weft-lang-inline')) return
+      if (!button || target?.classList.contains('m-lang-inline')) return
       if (button.dataset.expanded !== 'true') {
         closeOtherLanguagePickers(button)
         lockLanguageButtonWidth(button)
@@ -989,10 +1033,10 @@ export function WysiwygEditor({
     const onPickerOpen = (event: Event) => {
       const target = event.target as HTMLElement | null
       const button = target?.closest<HTMLButtonElement>('.milkdown .language-button')
-      if (!button || target?.classList.contains('weft-lang-inline')) return
-      if (button.dataset.weftPickerSuppressOpen === '1') return
+      if (!button || target?.classList.contains('m-lang-inline')) return
+      if (button.dataset.mPickerSuppressOpen === '1') return
       if (button.dataset.expanded === 'true') closeOtherLanguagePickers(button)
-      if (!button.dataset.weftLangWidth) lockLanguageButtonWidth(button)
+      if (!button.dataset.mLangWidth) lockLanguageButtonWidth(button)
       window.requestAnimationFrame(() => syncPickerOpen(button))
     }
     document.addEventListener('mousedown', onLanguageButtonDown, true)
@@ -1134,15 +1178,15 @@ export function WysiwygEditor({
         block?.querySelector('.cm-content')?.textContent ??
         ''
       if (!text) {
-        useWeft.getState().showToast('没有可复制的内容', 'error')
+        useM.getState().showToast('没有可复制的内容', 'error')
         return
       }
       void writeClipboardText(text).then((ok) => {
         if (!ok) {
-          useWeft.getState().showToast('复制失败', 'error')
+          useM.getState().showToast('复制失败', 'error')
           return
         }
-        useWeft.getState().showToast('已复制')
+        useM.getState().showToast('已复制')
         const block = btn.closest('.milkdown-code-block')
         if (!(block instanceof HTMLElement)) return
         block.classList.add('is-copied')
@@ -1181,11 +1225,11 @@ export function WysiwygEditor({
       if (!href) return
       void writeClipboardText(href).then((ok) => {
         if (!ok) {
-          useWeft.getState().showToast('复制失败', 'error')
+          useM.getState().showToast('复制失败', 'error')
           return
         }
         markLinkCopied(preview)
-        useWeft.getState().showToast('已复制')
+        useM.getState().showToast('已复制')
       })
     }
 
@@ -1252,9 +1296,9 @@ export function WysiwygEditor({
         [Crepe.Feature.BlockEdit]: {
           blockHandle: {
             getOffset: () => 4,
-            getPosition: weftBlockHandlePosition,
-            getPlacement: weftBlockHandlePlacement,
-            floatingUIOptions: weftBlockHandleFloating,
+            getPosition: mBlockHandlePosition,
+            getPlacement: mBlockHandlePlacement,
+            floatingUIOptions: mBlockHandleFloating,
           },
         },
         [Crepe.Feature.Placeholder]: { text: '开始书写，或按 / 唤起命令…', mode: 'block' },
@@ -1268,7 +1312,7 @@ export function WysiwygEditor({
         [Crepe.Feature.CodeMirror]: {
           theme: codeBlockTheme,
           // 首屏就要带 drawSelection / Mod-a，勿等 create().then 再 patch（刷新后块内选区会缺样式）
-          extensions: weftCodeBlockExtensionPack(),
+          extensions: mCodeBlockExtensionPack(),
           // 普通代码块：编辑态默认源码、阅读态默认预览；Mermaid / 块级公式由 mermaid 观察器强制首屏预览
           previewOnlyByDefault: !editableRef.current,
           previewLabel: '预览',
@@ -1287,11 +1331,11 @@ export function WysiwygEditor({
           blockCaptionPlaceholderText: '添加图注…',
           onUpload: async (file: File) => {
             // 视频不走图片的 saveImage（那会把数据塞进 dataURL）：不复制文件，直接写路径
-            const filePath = window.weft?.file?.pathForFile(file) || ''
+            const filePath = window.m?.file?.pathForFile(file) || ''
             if (filePath && isVideoPathLike(filePath)) {
               const docPath = pathRef.current
               try {
-                if (docPath && !docPath.startsWith('weft://')) return await bridge.file.pathForDoc(docPath, filePath)
+                if (docPath && !docPath.startsWith('m://')) return await bridge.file.pathForDoc(docPath, filePath)
               } catch {
                 /* 退回绝对路径 */
               }
@@ -1299,15 +1343,15 @@ export function WysiwygEditor({
             }
             const dataUrl = await readAsDataURL(file)
             const docPath = pathRef.current
-            if (!docPath || docPath.startsWith('weft://')) return dataUrl
+            if (!docPath || docPath.startsWith('m://')) return dataUrl
             return bridge.fs.saveImage(docPath, dataUrl, file.name)
           },
           proxyDomURL: async (url: string) => {
-            if (/^(https?:|data:|blob:|weft:)/i.test(url)) return url
+            if (/^(https?:|data:|blob:|m:)/i.test(url)) return url
             // 视频块由插件渲染 <video>，不需要走图片的 base64 代理（大视频会把内存撑爆）
             if (isVideoPathLike(url)) return url
             const docPath = pathRef.current
-            if (!docPath || docPath.startsWith('weft://')) return url
+            if (!docPath || docPath.startsWith('m://')) return url
             const base = docPath.replace(/[\\/][^\\/]*$/, '').replace(/\\/g, '/')
             const absolute = url.startsWith('file://')
               ? decodeURI(url.replace(/^file:\/\/\//, ''))
@@ -1325,14 +1369,14 @@ export function WysiwygEditor({
       editor = crepe
       crepeRef.current = crepe
 
-      /** 必须在 LaTeX 等 feature 之后覆盖，否则 latex 会走内置 KaTeX HTML 而不是 weft-formula */
+      /** 必须在 LaTeX 等 feature 之后覆盖，否则 latex 会走内置 KaTeX HTML 而不是 m-formula */
       crepe.editor.config((ctx) => {
         // 覆盖 Crepe 行内公式浮层：源码编辑直接走正文事务，撤销/重做与正文共用一套历史
         ctx.set(
           'INLINE_LATEX_TOOLTIP_SPEC' as unknown as Parameters<typeof ctx.set>[0],
           {
             view: (view: ProseEditorView) => {
-              const tip = new WeftInlineMathTooltip(view, {
+              const tip = new MInlineMathTooltip(view, {
                 onSessionChange: (active) => {
                   if (active) {
                     mathEditingRef.current = true
@@ -1355,11 +1399,11 @@ export function WysiwygEditor({
         // 让 Crepe 原生 image-block 解析拿到正确 caption，首次解析不丢说明文字
         ctx.update(remarkPluginsCtx, (prev) => [
           ...prev,
-          { plugin: weftVideoRemarkPlugin as unknown as (typeof prev)[number]['plugin'], options: {} },
+          { plugin: mVideoRemarkPlugin as unknown as (typeof prev)[number]['plugin'], options: {} },
         ])
         ctx.update(prosePluginsCtx, (prev) => [
           ...prev,
-          weftProseCaretPlugin(),
+          mProseCaretPlugin(),
           createHeadingFoldPlugin(path),
           createCodeFoldPlugin(path),
           // 文档内嵌视频：隐藏图片节点、在原位放锚点，播放器由外层 EmbeddedVideo 统一 portal 渲染
@@ -1373,7 +1417,7 @@ export function WysiwygEditor({
         }))
         ctx.update(blockConfig.key, (prev) => ({
           ...prev,
-          filterNodes: weftBlockNodesFilter,
+          filterNodes: mBlockNodesFilter,
         }))
       })
 
@@ -1515,14 +1559,14 @@ export function WysiwygEditor({
       try {
         crepe.editor.ctx.update(blockConfig.key, (prev) => ({
           ...prev,
-          filterNodes: weftBlockNodesFilter,
+          filterNodes: mBlockNodesFilter,
         }))
         const view = crepe.editor.ctx.get(editorViewCtx)
         registeredView = view
         registerProseView(path, view)
-        disposeBlankClick = installWeftBlankClick(view)
+        disposeBlankClick = installMBlankClick(view)
         disposeHeadingHover = installHeadingRowHover(view)
-        setWeftProseViewGetter(() => {
+        setMProseViewGetter(() => {
           const current = crepeRef.current
           if (!current) return null
           try {
@@ -1542,8 +1586,13 @@ export function WysiwygEditor({
             return true
           },
         })
+        // 整表层级（Ctrl+A 选到表格）按删除：整张表删掉，而不是只清空单元格内容
+        const mTableDelete = proseKeymap({
+          Backspace: (state, dispatch) => deleteWholeSelectedTable(state, dispatch),
+          Delete: (state, dispatch) => deleteWholeSelectedTable(state, dispatch),
+        })
         // Ctrl+A 逐级选择：必须排在 Milkdown 的基础 keymap 前面，否则会被「直接全选」抢走
-        const weftSelectAll = proseKeymap({
+        const mSelectAll = proseKeymap({
           'Mod-a': (state, dispatch, editorView) => {
             const active = document.activeElement
             if (active?.closest('.milkdown-code-block .cm-editor')) return false
@@ -1588,11 +1637,12 @@ export function WysiwygEditor({
         view.updateState(
           view.state.reconfigure({
             plugins: [
-              weftSelectAll,
+              mSelectAll,
+              mTableDelete,
               ...view.state.plugins,
               keepHeading,
-              createWeftSelectionSpanPlugin(() => hostRef.current),
-              createWeftHistorySyncPlugin(() =>
+              createMSelectionSpanPlugin(() => hostRef.current),
+              createMHistorySyncPlugin(() =>
                 crepeRef.current
                   ? {
                       getMarkdown: () => crepeRef.current?.getMarkdown() ?? '',
@@ -1658,11 +1708,11 @@ export function WysiwygEditor({
       } catch (err) {
         console.warn('[WysiwygEditor] selection plugin setup failed', err)
       }
-      applyWeftCodeBlockMirrorTheme(crepe)
+      applyMCodeBlockMirrorTheme(crepe)
       setReady(true)
       crepe.setReadonly(!editableRef.current)
       // schema 建好后给 image-block 打视频保真补丁：视频节点序列化保留 ![说明](x.mp4)。
-      // 解析侧的 alt→caption 由 remark 插件（weftVideoRemarkPlugin）在首次解析前完成，这里只管序列化。
+      // 解析侧的 alt→caption 由 remark 插件（mVideoRemarkPlugin）在首次解析前完成，这里只管序列化。
       try {
         const schema = crepe.editor.ctx.get(editorViewCtx).state.schema
         patchVideoImageBlockSchema(schema)
@@ -1687,14 +1737,14 @@ export function WysiwygEditor({
         initializing = false
         if (!disposed) {
           setReady(true)
-          useWeft.getState().showToast('编辑器准备失败，请刷新页面', 'error')
+          useM.getState().showToast('编辑器准备失败，请刷新页面', 'error')
         }
       })
     })().catch((error) => {
       console.error('[WysiwygEditor] init failed', error)
       if (!disposed) {
         setReady(true)
-        useWeft.getState().showToast('编辑器准备失败，请刷新页面', 'error')
+        useM.getState().showToast('编辑器准备失败，请刷新页面', 'error')
       }
     })
 
@@ -1727,7 +1777,7 @@ export function WysiwygEditor({
       if (created) {
         disposeBlankClick?.()
         disposeHeadingHover?.()
-        setWeftProseViewGetter(null)
+        setMProseViewGetter(null)
         if (registeredView) unregisterProseView(path, registeredView)
         if (editor) void editor.destroy()
       }
@@ -1928,7 +1978,7 @@ export function WysiwygEditor({
   useEffect(() => {
     const crepe = crepeRef.current
     if (!crepe || !ready) return
-    applyWeftCodeBlockMirrorTheme(crepe)
+    applyMCodeBlockMirrorTheme(crepe)
   }, [uiTheme, ready])
 
   useEffect(() => {
@@ -1972,7 +2022,7 @@ export function WysiwygEditor({
     if (!host || !ready) return
     // DEV 探针需要拿到 EditorView（选区调试用），生产构建里这段会被摇掉
     if (import.meta.env.DEV) {
-      ;(globalThis as unknown as { __weftView?: unknown }).__weftView =
+      ;(globalThis as unknown as { __mView?: unknown }).__mView =
         crepeRef.current?.editor.ctx.get(editorViewCtx) ?? null
     }
     return attachUnifiedCopy(host, () => crepeRef.current?.editor.ctx.get(editorViewCtx) ?? null, {
@@ -2081,7 +2131,7 @@ export function WysiwygEditor({
       return block instanceof HTMLElement && host.contains(block) ? block : null
     }
     const shouldActivate = (block: HTMLElement) =>
-      block.dataset.weftVisualUserEdit === '1' || !isWeftVisualCodeBlock(block)
+      block.dataset.mVisualUserEdit === '1' || !isMVisualCodeBlock(block)
     /** 按下后还没移动：松开成 click 才进编辑态；一拖选就保持静态，让原生选区跨过这块 */
     let press: { block: HTMLElement; x: number; y: number } | null = null
     const onPointerDown = (event: PointerEvent) => {
@@ -2093,7 +2143,7 @@ export function WysiwygEditor({
       if (!block || !shouldActivate(block)) return
       if (
         target.closest(
-          'button, .tools, .weft-mermaid__bar, .weft-code-fold, .milkdown-block-handle'
+          'button, .tools, .m-mermaid__bar, .m-code-fold, .milkdown-block-handle'
         )
       )
         return
@@ -2143,14 +2193,14 @@ export function WysiwygEditor({
       const cm = codeMirrorOfBlock(block)
       if (cm) setCodeBlockEditable(cm, true)
     }
-    host.addEventListener('weft-enable-code-edit', onEnableEdit)
+    host.addEventListener('m-enable-code-edit', onEnableEdit)
     host.addEventListener('pointerdown', onPointerDown, true)
     host.addEventListener('pointermove', onPointerMove, true)
     host.addEventListener('click', onClick, true)
     host.addEventListener('focusin', onFocusIn, true)
     host.addEventListener('focusout', onFocusOut, true)
     return () => {
-      host.removeEventListener('weft-enable-code-edit', onEnableEdit)
+      host.removeEventListener('m-enable-code-edit', onEnableEdit)
       host.removeEventListener('pointerdown', onPointerDown, true)
       host.removeEventListener('pointermove', onPointerMove, true)
       host.removeEventListener('click', onClick, true)
@@ -2172,7 +2222,7 @@ export function WysiwygEditor({
       if (event.button !== 0) return
       const target = event.target
       if (!(target instanceof Node) || !scroller.contains(target)) return
-      if (target instanceof Element && target.closest('button, input, textarea, select, .weft-table-bar, .milkdown-toolbar, .milkdown-latex-inline-edit, span[data-type="math_inline"], .weft-embed-video__caption-line, .weft-embed-video__caption-btn')) return
+      if (target instanceof Element && target.closest('button, input, textarea, select, .m-table-bar, .milkdown-toolbar, .milkdown-latex-inline-edit, span[data-type="math_inline"], .m-embed-video__caption-line, .m-embed-video__caption-btn')) return
       const pm = host.querySelector<HTMLElement>('.ProseMirror')
       /**
        * 表格块的 padding：命中的是 wrapper 而不是单元格，PM 会把光标丢回表格外的上一块。
@@ -2254,7 +2304,7 @@ export function WysiwygEditor({
     const tryFocus = () => {
       const host = hostRef.current
       const tip = host?.querySelector<HTMLElement>('.milkdown-latex-inline-edit') ?? null
-      const inner = tip?.querySelector<HTMLElement>('.weft-math-input') ?? null
+      const inner = tip?.querySelector<HTMLElement>('.m-math-input') ?? null
       if (!host || !mathSelected()) {
         focusedInner = null
         return
@@ -2274,7 +2324,7 @@ export function WysiwygEditor({
           return
         }
         const liveTip = hostRef.current?.querySelector<HTMLElement>('.milkdown-latex-inline-edit')
-        const liveInner = liveTip?.querySelector<HTMLElement>('.weft-math-input')
+        const liveInner = liveTip?.querySelector<HTMLElement>('.m-math-input')
         if (!liveTip || !liveInner || liveTip.getAttribute('data-show') === 'false' || liveTip.getBoundingClientRect().height === 0) {
           focusedInner = null
           return
@@ -2363,7 +2413,7 @@ export function WysiwygEditor({
     const sel = view.state.selection
     if (!(sel instanceof NodeSelection) || sel.node.type.name !== 'math_inline') return
     const tip = host.querySelector<HTMLElement>('.milkdown-latex-inline-edit')
-    const input = tip?.querySelector<HTMLInputElement>('.weft-math-input')
+    const input = tip?.querySelector<HTMLInputElement>('.m-math-input')
     try {
       const wasEditing = mathEditingRef.current
       // 先落下会话标记：后面 dispatch 引起的 tooltip 隐藏 / markdownUpdated 不再当作「取消」处理
@@ -2375,7 +2425,7 @@ export function WysiwygEditor({
           tr.setNodeAttribute(sel.from, 'value', input.value)
         }
       } else {
-        const original = tip?.dataset.weftOriginal
+        const original = tip?.dataset.mOriginal
         if (original != null && original !== sel.node.attrs.value) {
           tr.setNodeAttribute(sel.from, 'value', original)
         }
@@ -2409,7 +2459,7 @@ export function WysiwygEditor({
     const onKeyDown = (event: KeyboardEvent) => {
       if (!host.contains(event.target as Node)) return
       const targetEl = event.target instanceof Element ? event.target : null
-      if (targetEl?.closest('.milkdown-latex-inline-edit .weft-math-input')) {
+      if (targetEl?.closest('.milkdown-latex-inline-edit .m-math-input')) {
         if (event.isComposing) return
         // 行内公式源码编辑框：回车 / Esc 结束编辑，撤销重做统一交给正文历史
         if (event.key === 'Enter' || event.key === 'Escape') {
@@ -2491,7 +2541,7 @@ export function WysiwygEditor({
       const isRedo = (key === 'z' && event.shiftKey) || (key === 'y' && !event.shiftKey)
       if (!isUndo && !isRedo) return
       // 其他输入框（语言选择等）不接管；行内公式输入框已在上面单独处理
-      if (t instanceof HTMLElement && t.closest('input, textarea, .weft-lang-inline')) return
+      if (t instanceof HTMLElement && t.closest('input, textarea, .m-lang-inline')) return
       // 正文 / 块内 CM / 源码模式共用同一套 Markdown 撤销栈：这里始终吞掉按键，
       // 不再落到 ProseMirror 或块内 CodeMirror 自己的旧历史，避免两条历史互相顶。
       event.preventDefault()
@@ -2514,14 +2564,14 @@ export function WysiwygEditor({
       const inCmText = !!t.closest(
         '.milkdown-code-block .cm-editor, .milkdown-code-block .cm-content'
       )
-      // 正在拖选 / 正文→块：保留 weft-range-sel，否则失焦 CM 镜像高亮会突然没掉
+      // 正在拖选 / 正文→块：保留 m-range-sel，否则失焦 CM 镜像高亮会突然没掉
       if (
         block instanceof HTMLElement &&
         inCmText &&
         !isEditorPointerSelecting() &&
         !isProseCrossBlockDrag()
       ) {
-        block.classList.remove('weft-range-sel')
+        block.classList.remove('m-range-sel')
       }
       if (!isProseCrossBlockDrag()) return
       if (!t.closest('.milkdown-code-block .cm-editor')) return
@@ -2581,10 +2631,10 @@ export function WysiwygEditor({
     let lastPointer = { x: 0, y: 0 }
 
     // 命中图片块内部任意空白（缩放热区、操作层以外的区域）都视为点在图片上
-    // 视频块（weft-video-block）由插件接管，不算图片点击，不打开灯箱/缩放
+    // 视频块（m-video-block）由插件接管，不算图片点击，不打开灯箱/缩放
     const imageOfBlock = (target: HTMLElement | null) => {
       const block = target?.closest<HTMLElement>('.milkdown-image-block')
-      if (!block || block.classList.contains('weft-video-block')) return null
+      if (!block || block.classList.contains('m-video-block')) return null
       if (target?.closest('.operation, .caption-input, button, input, textarea')) return null
       return block.querySelector<HTMLImageElement>('img[data-type="image-block"], img[data-type]')
     }
@@ -2696,7 +2746,7 @@ export function WysiwygEditor({
       if (!token) return
       if (!modClick(event)) return
       const docPath = pathRef.current
-      if (!docPath || docPath.startsWith('weft://')) return
+      if (!docPath || docPath.startsWith('m://')) return
       const base = docPath.replace(/[\\/][^\\/]*$/, '')
       const absolute = /^[A-Za-z]:[\\/]/.test(token) ? token : joinPath(base, token)
       event.preventDefault()
@@ -2704,12 +2754,12 @@ export function WysiwygEditor({
         .exists(absolute)
         .then((found) => {
           if (!found) {
-            useWeft.getState().showToast(`没有找到 ${token}`, 'error')
+            useM.getState().showToast(`没有找到 ${token}`, 'error')
             return
           }
           void bridge.fs.showInFolder(absolute)
         })
-        .catch(() => useWeft.getState().showToast('无法定位这个路径', 'error'))
+        .catch(() => useM.getState().showToast('无法定位这个路径', 'error'))
     }
 
     // 双击按词选中：中文用分词器，避免只能选中单个字符
@@ -2757,9 +2807,9 @@ export function WysiwygEditor({
       document
         .querySelectorAll<HTMLButtonElement>('.milkdown .language-button[data-expanded="true"]')
         .forEach((button) => {
-          button.dataset.weftPickerSuppressOpen = '1'
+          button.dataset.mPickerSuppressOpen = '1'
           button.click()
-          window.requestAnimationFrame(() => delete button.dataset.weftPickerSuppressOpen)
+          window.requestAnimationFrame(() => delete button.dataset.mPickerSuppressOpen)
         })
     }
 
@@ -2831,7 +2881,7 @@ export function WysiwygEditor({
       if (
         !target ||
         target.closest(
-          '.cm-editor, .tools, button, input, textarea, select, [contenteditable="true"], .milkdown-block-handle, .weft-mermaid__bar, .weft-embed-video-host'
+          '.cm-editor, .tools, button, input, textarea, select, [contenteditable="true"], .milkdown-block-handle, .m-mermaid__bar, .m-embed-video-host'
         )
       ) {
         return false
@@ -3017,7 +3067,7 @@ export function WysiwygEditor({
       if (target.closest('.cm-editor')) return
       if (
         target.closest(
-          '.tools, .weft-mermaid__bar, button, input, textarea, .list-wrapper, .language-picker, .preview-toggle-button, .milkdown-block-handle'
+          '.tools, .m-mermaid__bar, button, input, textarea, .list-wrapper, .language-picker, .preview-toggle-button, .milkdown-block-handle'
         )
       )
         return
@@ -3035,12 +3085,12 @@ export function WysiwygEditor({
       const target = event.target as HTMLElement | null
       const block = target?.closest('.milkdown-code-block') as HTMLElement | null
       if (!block || !host.contains(block)) return
-      if (target?.closest('.tools, .weft-mermaid__bar, button, .list-wrapper')) return
+      if (target?.closest('.tools, .m-mermaid__bar, button, .list-wrapper')) return
       if (target?.closest('.cm-editor .cm-content')) return
-      if (isWeftVisualCodeBlock(block)) {
+      if (isMVisualCodeBlock(block)) {
         toggleVisualBlockSourceEdit(block)
         // 切到源码编辑时 CM 要能聚焦、能输入；源码态不再当静态块
-        if (block.dataset.weftVisualUserEdit === '1') {
+        if (block.dataset.mVisualUserEdit === '1') {
           const cm = codeMirrorOfBlock(block)
           if (cm) setCodeBlockEditable(cm, true)
         }
@@ -3064,7 +3114,7 @@ export function WysiwygEditor({
           clearInactiveCodeBlockSelections(host)
         }
       }
-      if (!target.closest('.weft-table-bar')) {
+      if (!target.closest('.m-table-bar')) {
         setTableMenu(false)
         setGridMenu(false)
       }
@@ -3073,7 +3123,7 @@ export function WysiwygEditor({
         setEditorMenu(null)
         menuCmRef.current = null
       }
-      if (target.closest('.weft-table-bar, .weft-grip')) return
+      if (target.closest('.m-table-bar, .m-grip')) return
       if (host.contains(target)) {
         if (showTableFromHit(target)) return
         pinTableRef.current = null
@@ -3497,7 +3547,7 @@ export function WysiwygEditor({
 
     // 源块淡化交给 ProseMirror 装饰：直接往块 DOM 上写 class 会被 DOMObserver 判成外部改动，
     // 每帧重渲染一次该块（代码块里的 CodeMirror 也会被重建）
-    const dragHighlightKey = new PluginKey<{ from: number; to: number } | null>('weft-block-drag-highlight')
+    const dragHighlightKey = new PluginKey<{ from: number; to: number } | null>('m-block-drag-highlight')
     const dragHighlightPlugin = new Plugin<{ from: number; to: number } | null>({
       key: dragHighlightKey,
       state: {
@@ -3512,7 +3562,7 @@ export function WysiwygEditor({
           const range = dragHighlightKey.getState(state)
           if (!range) return null
           return DecorationSet.create(state.doc, [
-            Decoration.node(range.from, range.to, { class: 'weft-block-dragging' }),
+            Decoration.node(range.from, range.to, { class: 'm-block-dragging' }),
           ])
         },
       },
@@ -3534,7 +3584,7 @@ export function WysiwygEditor({
       draggingSource = null
       dragSource = null
       pointerDrag = null
-      document.body.classList.remove('weft-block-dragging-active')
+      document.body.classList.remove('m-block-dragging-active')
     }
 
     /** 拖完表格后收起表格工具与吸附状态 */
@@ -3596,7 +3646,7 @@ export function WysiwygEditor({
       const grabX = Math.min(Math.max(event.clientX - r.left, 12), Math.max(r.width - 12, 12))
       const grabY = Math.min(Math.max(event.clientY - r.top, 10), Math.max(r.height - 10, 10))
       const ghost = document.createElement('div')
-      ghost.className = 'weft-block-drag-ghost milkdown'
+      ghost.className = 'm-block-drag-ghost milkdown'
       const inner = document.createElement('div')
       inner.className = 'ProseMirror'
       const clone = sourceEl.cloneNode(true) as HTMLElement
@@ -3616,7 +3666,7 @@ export function WysiwygEditor({
       inner.appendChild(clone)
       if (foldedRange) {
         const badge = document.createElement('span')
-        badge.className = 'weft-ghost-fold'
+        badge.className = 'm-ghost-fold'
         badge.textContent = '已收起'
         ghost.appendChild(badge)
       }
@@ -3631,7 +3681,7 @@ export function WysiwygEditor({
       document.body.appendChild(ghost)
       ghostEl = ghost
       dropLineEl = document.createElement('div')
-      dropLineEl.className = 'weft-block-drop-line'
+      dropLineEl.className = 'm-block-drop-line'
       dropLineEl.style.display = 'none'
       document.body.appendChild(dropLineEl)
       draggingSource = sourceEl
@@ -3648,7 +3698,7 @@ export function WysiwygEditor({
         insertAt: null,
         folded: Boolean(foldedRange)
       }
-      document.body.classList.add('weft-block-dragging-active')
+      document.body.classList.add('m-block-dragging-active')
       handleDragStarted = true
       updatePointerDropTarget(view, event.clientY)
       if (dropLineEl) dropLineEl.style.display = ''
@@ -3895,7 +3945,7 @@ export function WysiwygEditor({
       dragSource = pos != null && view?.state.doc.nodeAt(pos)
         ? { pos, size: view.state.doc.nodeAt(pos)!.nodeSize }
         : null
-      block.classList.add('weft-block-dragging')
+      block.classList.add('m-block-dragging')
       const r = block.getBoundingClientRect()
       event.dataTransfer.effectAllowed = 'move'
       event.dataTransfer.setDragImage(
@@ -3966,7 +4016,7 @@ export function WysiwygEditor({
       // 从系统拖入视频文件：插成内嵌视频节点（不复制文件，按目录内/外写相对/绝对路径）
       const droppedFile = !handleDragStarted ? event.dataTransfer?.files?.[0] : undefined
       if (droppedFile && view) {
-        const droppedPath = window.weft?.file?.pathForFile(droppedFile) || ''
+        const droppedPath = window.m?.file?.pathForFile(droppedFile) || ''
         if (droppedPath && isVideoPathLike(droppedPath)) {
           event.preventDefault()
           event.stopPropagation()
@@ -4024,7 +4074,7 @@ export function WysiwygEditor({
 
     const onDragEnd = () => {
       if (pointerDrag) return
-      draggingSource?.classList.remove('weft-block-dragging')
+      draggingSource?.classList.remove('m-block-dragging')
       draggingSource = null
       dragSource = null
       window.setTimeout(() => {
@@ -4321,9 +4371,9 @@ export function WysiwygEditor({
         const pos = $from.depth >= 1 ? $from.after(1) : Math.min(state.doc.content.size, 1)
         view.dispatch(state.tr.insert(pos, node).scrollIntoView())
         view.focus()
-        useWeft.getState().showToast('截图已插入文档')
+        useM.getState().showToast('截图已插入文档')
       } catch {
-        useWeft.getState().showToast('插入图片失败，请把光标放到正文中重试', 'error')
+        useM.getState().showToast('插入图片失败，请把光标放到正文中重试', 'error')
       }
     })
     const offText = bridge.capture.onInsertText((text) => {
@@ -4338,9 +4388,9 @@ export function WysiwygEditor({
             .scrollIntoView()
         )
         view.focus()
-        useWeft.getState().showToast('已插入识别文字')
+        useM.getState().showToast('已插入识别文字')
       } catch {
-        useWeft.getState().showToast('插入文字失败', 'error')
+        useM.getState().showToast('插入文字失败', 'error')
       }
     })
     return () => {
@@ -4370,7 +4420,7 @@ export function WysiwygEditor({
       const host = hostRef.current
       if (!host || !detail?.text) return
       const domHeadings = Array.from(host.querySelectorAll('h1, h2, h3, h4, h5, h6'))
-      const outline = useWeft.getState().headings
+      const outline = useM.getState().headings
       const want = detail.text.trim()
       const index = outline.findIndex(
         (item) => item.text.trim() === want && (!detail.line || item.line === detail.line)
@@ -4402,7 +4452,7 @@ export function WysiwygEditor({
     const onDiagram = (event: Event) => {
       const detail = (event as CustomEvent<{ index: number }>).detail
       const blocks = Array.from(
-        hostRef.current?.querySelectorAll('.milkdown-code-block:has(.weft-mermaid)') ?? []
+        hostRef.current?.querySelectorAll('.milkdown-code-block:has(.m-mermaid)') ?? []
       )
       scrollToBlock(blocks[detail.index] ?? blocks[0])
     }
@@ -4422,9 +4472,9 @@ export function WysiwygEditor({
         )
         view.dispatch(state.tr.replaceSelectionWith(node).scrollIntoView())
         view.focus()
-        useWeft.getState().showToast(`已插入${preset.label}`)
+        useM.getState().showToast(`已插入${preset.label}`)
       } catch {
-        useWeft.getState().showToast('插入图表失败，请把光标放到正文中重试', 'error')
+        useM.getState().showToast('插入图表失败，请把光标放到正文中重试', 'error')
       }
     }
 
@@ -4523,19 +4573,19 @@ export function WysiwygEditor({
       view.focus()
     }
 
-    window.addEventListener('weft:goto-heading', onHeading)
-    window.addEventListener('weft:goto-line', onLine)
-    window.addEventListener('weft:focus-diagram', onDiagram)
-    window.addEventListener('weft:insert-diagram', onInsert)
-    window.addEventListener('weft:insert-code', onInsertCode)
-    window.addEventListener('weft:toggle-code', onToggleInline)
+    window.addEventListener('m:goto-heading', onHeading)
+    window.addEventListener('m:goto-line', onLine)
+    window.addEventListener('m:focus-diagram', onDiagram)
+    window.addEventListener('m:insert-diagram', onInsert)
+    window.addEventListener('m:insert-code', onInsertCode)
+    window.addEventListener('m:toggle-code', onToggleInline)
     return () => {
-      window.removeEventListener('weft:goto-heading', onHeading)
-      window.removeEventListener('weft:goto-line', onLine)
-      window.removeEventListener('weft:focus-diagram', onDiagram)
-      window.removeEventListener('weft:insert-diagram', onInsert)
-      window.removeEventListener('weft:insert-code', onInsertCode)
-      window.removeEventListener('weft:toggle-code', onToggleInline)
+      window.removeEventListener('m:goto-heading', onHeading)
+      window.removeEventListener('m:goto-line', onLine)
+      window.removeEventListener('m:focus-diagram', onDiagram)
+      window.removeEventListener('m:insert-diagram', onInsert)
+      window.removeEventListener('m:insert-code', onInsertCode)
+      window.removeEventListener('m:toggle-code', onToggleInline)
     }
   }, [])
 
@@ -4620,7 +4670,7 @@ export function WysiwygEditor({
   const insertVideoPath = async (absolutePath: string) => {
     const docPath = pathRef.current
     let src = absolutePath
-    if (docPath && !docPath.startsWith('weft://')) {
+    if (docPath && !docPath.startsWith('m://')) {
       try {
         src = await bridge.file.pathForDoc(docPath, absolutePath)
       } catch {
@@ -4689,7 +4739,7 @@ export function WysiwygEditor({
       if (hasHeldDragSelection(view)) {
         const range = heldProseBlockRange(view)
         if (!range) {
-          useWeft.getState().showToast('表格选区只支持文字格式', 'info')
+          useM.getState().showToast('表格选区只支持文字格式', 'info')
           return false
         }
         clearCrossBlockDragSelection(view)
@@ -4716,7 +4766,7 @@ export function WysiwygEditor({
           return true
         }
         if (domSelectionRanges(view).length) {
-          useWeft.getState().showToast('表格选区只支持文字格式', 'info')
+          useM.getState().showToast('表格选区只支持文字格式', 'info')
           return false
         }
       }
@@ -4738,22 +4788,22 @@ export function WysiwygEditor({
             unfreezeProseSelectionSync()
             if (hostRef.current) syncCodeBlocksInSelection(view, hostRef.current)
             bridge.editor.copyState(false)
-            useWeft.getState().showToast('已剪切')
+            useM.getState().showToast('已剪切')
           }
         })()
         return
       }
       void performEditorCut({ proseView: view, proseHost: hostRef.current }).then((ok) => {
-        if (ok) useWeft.getState().showToast('已剪切')
+        if (ok) useM.getState().showToast('已剪切')
         else focus()
       })
       return
     }
     if (action === 'copy') {
       void performEditorCopy({ proseView: view, proseHost: hostRef.current }).then((ok) => {
-        if (ok) useWeft.getState().showToast('已复制')
+        if (ok) useM.getState().showToast('已复制')
         else {
-          useWeft.getState().showToast('没有可复制的内容', 'error')
+          useM.getState().showToast('没有可复制的内容', 'error')
           focus()
         }
       })
@@ -4764,9 +4814,9 @@ export function WysiwygEditor({
         runner: crepeRef.current?.editor ?? null,
         proseView: view,
       }).then((ok) => {
-        if (ok) useWeft.getState().showToast('已粘贴')
+        if (ok) useM.getState().showToast('已粘贴')
         else {
-          useWeft.getState().showToast('无法读取剪贴板', 'error')
+          useM.getState().showToast('无法读取剪贴板', 'error')
           focus()
         }
       })
@@ -4792,9 +4842,9 @@ export function WysiwygEditor({
         proseView: view,
         proseHost: hostRef.current,
       }).then((ok) => {
-        if (ok) useWeft.getState().showToast('已复制 Markdown')
+        if (ok) useM.getState().showToast('已复制 Markdown')
         else {
-          useWeft.getState().showToast('没有可复制的内容', 'error')
+          useM.getState().showToast('没有可复制的内容', 'error')
           focus()
         }
       })
@@ -4802,9 +4852,9 @@ export function WysiwygEditor({
     }
     if (action === 'copy-plain') {
       void performEditorCopyPlain({ proseView: view, proseHost: hostRef.current }).then((ok) => {
-        if (ok) useWeft.getState().showToast('已复制纯文本')
+        if (ok) useM.getState().showToast('已复制纯文本')
         else {
-          useWeft.getState().showToast('没有可复制的内容', 'error')
+          useM.getState().showToast('没有可复制的内容', 'error')
           focus()
         }
       })
@@ -4815,9 +4865,9 @@ export function WysiwygEditor({
         runner: crepeRef.current?.editor ?? null,
         proseView: view,
       }).then((ok) => {
-        if (ok) useWeft.getState().showToast('已粘贴')
+        if (ok) useM.getState().showToast('已粘贴')
         else {
-          useWeft.getState().showToast('无法读取剪贴板', 'error')
+          useM.getState().showToast('无法读取剪贴板', 'error')
           focus()
         }
       })
@@ -4829,9 +4879,9 @@ export function WysiwygEditor({
         proseView: view,
         plain: true,
       }).then((ok) => {
-        if (ok) useWeft.getState().showToast('已粘贴')
+        if (ok) useM.getState().showToast('已粘贴')
         else {
-          useWeft.getState().showToast('无法读取剪贴板', 'error')
+          useM.getState().showToast('无法读取剪贴板', 'error')
           focus()
         }
       })
@@ -4867,7 +4917,7 @@ export function WysiwygEditor({
       // window.prompt 在 Electron / 内置浏览器里不可用，改用站内输入框；先记下要加链接的选区区间
       const ranges = activeInlineRanges(view)
       if (!ranges.length) {
-        useWeft.getState().showToast('请先选中要添加链接的文字', 'info')
+        useM.getState().showToast('请先选中要添加链接的文字', 'info')
         return
       }
       setEditorMenu(null)
@@ -4994,7 +5044,7 @@ export function WysiwygEditor({
         void readAsDataURL(file).then(async (dataUrl) => {
           const docPath = pathRef.current
           let src = dataUrl
-          if (docPath && !docPath.startsWith('weft://')) {
+          if (docPath && !docPath.startsWith('m://')) {
             try {
               src = await bridge.fs.saveImage(docPath, dataUrl, file.name)
             } catch {
@@ -5025,9 +5075,9 @@ export function WysiwygEditor({
       input.onchange = () => {
         const file = input.files?.[0]
         if (!file) return
-        const filePath = window.weft?.file?.pathForFile(file) || ''
+        const filePath = window.m?.file?.pathForFile(file) || ''
         if (!filePath) {
-          useWeft.getState().showToast('读不到文件路径：请把视频拖进正文，或在文件树里双击打开', 'error')
+          useM.getState().showToast('读不到文件路径：请把视频拖进正文，或在文件树里双击打开', 'error')
           return
         }
         void insertVideoPath(filePath)
@@ -5175,7 +5225,7 @@ export function WysiwygEditor({
     if (!ok) return
     const crepeNow = crepeRef.current
     if (!crepeNow) return
-    const storeDoc = useWeft.getState().docs.find((item) => item.path === path && item.kind === 'markdown')
+    const storeDoc = useM.getState().docs.find((item) => item.path === path && item.kind === 'markdown')
     const view = crepeNow.editor.ctx.get(editorViewCtx)
     if (!storeDoc || !view?.state) return
     const target = storeDoc.content
@@ -5348,13 +5398,13 @@ export function WysiwygEditor({
     >
       {tableBar ? (
         <div
-          className={`weft-table-bar ${tableMenu || gridMenu ? 'is-open' : ''}`}
+          className={`m-table-bar ${tableMenu || gridMenu ? 'is-open' : ''}`}
           style={{ left: tableBar.left, top: tableBar.top }}
           onMouseDown={(event) => event.preventDefault()}
         >
-          <div className="weft-table-bar__group">
+          <div className="m-table-bar__group">
             <button
-              className="weft-table-bar__btn"
+              className="m-table-bar__btn"
               title="表格大小"
               aria-label="表格大小"
               onClick={openGridMenu}
@@ -5364,7 +5414,7 @@ export function WysiwygEditor({
             {tableActions.map((action) => (
               <button
                 key={action.icon}
-                className="weft-table-bar__btn"
+                className="m-table-bar__btn"
                 title={action.label}
                 aria-label={action.label}
                 onClick={action.run}
@@ -5373,9 +5423,9 @@ export function WysiwygEditor({
               </button>
             ))}
           </div>
-          <div className="weft-table-bar__group">
+          <div className="m-table-bar__group">
             <button
-              className="weft-table-bar__btn"
+              className="m-table-bar__btn"
               title="表格操作"
               aria-label="表格操作"
               onClick={() => {
@@ -5388,7 +5438,7 @@ export function WysiwygEditor({
           </div>
           {gridMenu ? (
             <div
-              className={`weft-table-bar__grid ${menuDown ? 'is-down' : ''} ${
+              className={`m-table-bar__grid ${menuDown ? 'is-down' : ''} ${
                 gridRight ? 'is-right' : ''
               }`}
               onMouseLeave={() =>
@@ -5436,10 +5486,10 @@ export function WysiwygEditor({
                   />
                 )
               })}
-              <span className="weft-table-bar__grid-caption">
+              <span className="m-table-bar__grid-caption">
                 {tableSize ? (
                   <>
-                    <span className="weft-table-bar__grid-meta is-current">
+                    <span className="m-table-bar__grid-meta is-current">
                       当前{' '}
                       <em>
                         {tableSize.rows}×{tableSize.cols}
@@ -5447,7 +5497,7 @@ export function WysiwygEditor({
                     </span>
                     {gridHover ? (
                       <span
-                        className={`weft-table-bar__grid-meta is-next${
+                        className={`m-table-bar__grid-meta is-next${
                           gridHover.rows === tableSize.rows && gridHover.cols === tableSize.cols
                             ? ' is-unchanged'
                             : ''
@@ -5465,14 +5515,14 @@ export function WysiwygEditor({
                 )}
               </span>
               {tableSize ? (
-                <span className="weft-table-bar__grid-legend">
+                <span className="m-table-bar__grid-legend">
                   灰·已有　青·保留　亮青·新增　红·将删
                 </span>
               ) : null}
             </div>
           ) : null}
           {tableMenu ? (
-            <div className={`weft-table-bar__menu is-right ${menuDown ? 'is-down' : ''}`}>
+            <div className={`m-table-bar__menu is-right ${menuDown ? 'is-down' : ''}`}>
               {tableMenuActions.map((action) => (
                 <button
                   key={action.label}
@@ -5499,7 +5549,7 @@ export function WysiwygEditor({
         </div>
       ) : null}
       {dropLine ? (
-        <div className="weft-drop" style={{ left: dropLine.x, top: dropLine.y, width: dropLine.w, height: dropLine.h }} />
+        <div className="m-drop" style={{ left: dropLine.x, top: dropLine.y, width: dropLine.w, height: dropLine.h }} />
       ) : null}
       {tableBar
         ? rowGrips.map((grip) => {
@@ -5508,7 +5558,7 @@ export function WysiwygEditor({
             return (
               <button
                 key={`row-${grip.index}`}
-                className={`weft-grip is-row ${on ? 'is-on' : ''} ${dragging ? 'is-dragging' : ''} ${
+                className={`m-grip is-row ${on ? 'is-on' : ''} ${dragging ? 'is-dragging' : ''} ${
                   dropIndex === grip.index && dragRef.current?.kind === 'row' ? 'is-target' : ''
                 }`}
                 style={{ left: dragging && dragPoint ? dragPoint.x : grip.x, top: dragging && dragPoint ? dragPoint.y : grip.y }}
@@ -5526,7 +5576,7 @@ export function WysiwygEditor({
             return (
               <button
                 key={`col-${grip.index}`}
-                className={`weft-grip is-col ${on ? 'is-on' : ''} ${dragging ? 'is-dragging' : ''} ${
+                className={`m-grip is-col ${on ? 'is-on' : ''} ${dragging ? 'is-dragging' : ''} ${
                   dropIndex === grip.index && dragRef.current?.kind === 'col' ? 'is-target' : ''
                 }`}
                 style={{ left: dragging && dragPoint ? dragPoint.x : grip.x, top: dragging && dragPoint ? dragPoint.y : grip.y }}
@@ -5631,14 +5681,14 @@ export function WysiwygEditor({
           ]}
         />
       ) : null}
-      <div className={`editor-page ${editable ? 'weft-editing' : 'is-reading'}`}>
-        <div className="weft-milkdown" ref={hostRef} />
+      <div className={`editor-page ${editable ? 'm-editing' : 'is-reading'}`}>
+        <div className="m-milkdown" ref={hostRef} />
         {ready && embeddedVideos.length
           ? embeddedVideos.map((item, index) => (
               <EmbeddedVideo
                 // 只用出现顺序作 key：改链接时保留同一个实例（内部 VideoPlayer 自己按 src 重挂），
                 // 这样提交后的焦点恢复还能把焦点落回新播放器上，紧接着 Ctrl+Z 不会落空
-                key={`weft-video:${index}`}
+                key={`m-video:${index}`}
                 src={item.src}
                 caption={item.caption}
                 docPath={path}
@@ -5647,7 +5697,7 @@ export function WysiwygEditor({
                 scopeRef={hostRef}
                 onVideoInfoChange={(next) => updateEmbeddedVideoInfo(index, item.src, next)}
                 onOpenPlayer={(absolute) => {
-                  void useWeft.getState().openFile(absolute)
+                  void useM.getState().openFile(absolute)
                 }}
               />
             ))

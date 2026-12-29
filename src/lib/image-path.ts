@@ -1,5 +1,5 @@
 import { bridge } from './bridge'
-import { useWeft } from '../store'
+import { useM } from '../store'
 
 function joinPath(dir: string, relative: string) {
   const parts = `${dir}/${relative}`.split(/[\\/]/)
@@ -41,7 +41,7 @@ interface ImagePathInfo {
 
 /** 图片在大图灯箱里显示的路径信息；演示文件 / 内嵌图 / 网络图给出说明性文字 */
 export function imagePathInfo(docPath: string, raw: string): ImagePathInfo {
-  if (!docPath || docPath.startsWith('weft://')) {
+  if (!docPath || docPath.startsWith('m://')) {
     return { text: '演示文件中的图片，没有本地路径', local: false }
   }
   const source = (raw || '').trim()
@@ -53,8 +53,8 @@ export function imagePathInfo(docPath: string, raw: string): ImagePathInfo {
 
 /** Ctrl+单击图片：在文件管理器中定位原图；knownAbsolute 用于已解析过本地路径的场景 */
 export function revealImagePath(docPath: string, raw: string, knownAbsolute?: string) {
-  if (!docPath || docPath.startsWith('weft://')) {
-    useWeft.getState().showToast('演示文件不支持查看图片路径')
+  if (!docPath || docPath.startsWith('m://')) {
+    useM.getState().showToast('演示文件不支持查看图片路径')
     return
   }
   const source = (raw || '').trim()
@@ -62,11 +62,11 @@ export function revealImagePath(docPath: string, raw: string, knownAbsolute?: st
   let absolute = knownAbsolute
   if (!absolute) {
     if (/^data:/i.test(source)) {
-      useWeft.getState().showToast('这张图片是内嵌数据，没有本地路径')
+      useM.getState().showToast('这张图片是内嵌数据，没有本地路径')
       return
     }
     if (/^https?:/i.test(source)) {
-      useWeft.getState().showToast('这是网络图片，没有本地路径')
+      useM.getState().showToast('这是网络图片，没有本地路径')
       return
     }
     absolute = resolveAbsolute(docPath, source)
@@ -75,10 +75,10 @@ export function revealImagePath(docPath: string, raw: string, knownAbsolute?: st
     .exists(absolute)
     .then((found) => {
       if (!found) {
-        useWeft.getState().showToast(`没有找到 ${absolute}`, 'error')
+        useM.getState().showToast(`没有找到 ${absolute}`, 'error')
         return
       }
       void bridge.fs.showInFolder(absolute)
     })
-    .catch(() => useWeft.getState().showToast('无法定位这个路径', 'error'))
+    .catch(() => useM.getState().showToast('无法定位这个路径', 'error'))
 }

@@ -342,7 +342,7 @@ export function Icon({ name, size = 18, strokeWidth = 1.6, className, style }: I
   )
 }
 
-export function WeftMark({ size = 22 }: { size?: number }) {
+export function MMark({ size = 22 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 32 32" fill="none" aria-hidden="true">
       <defs>

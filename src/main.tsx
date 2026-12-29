@@ -1,3 +1,5 @@
+// 必须最先执行：给 window.m 装上原生桥，晚一步整棵树会退化成浏览器 mock
+import './lib/bridge/install'
 import { installVisualBlockKeepAlive } from './lib/milkdown-visual-keepalive'
 installVisualBlockKeepAlive()
 

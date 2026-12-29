@@ -1,7 +1,7 @@
 import type Mermaid from 'mermaid'
 import katex from 'katex'
 import { bridge, isDesktop } from './bridge'
-import { useWeft } from '../store'
+import { useM } from '../store'
 import { markSplitScrollMapDirty, markSplitScrollMapDirtyDebounced } from './split-scroll-map-events'
 import { decodePayload, encodePayload } from './text'
 
@@ -196,7 +196,7 @@ function markScrollMapAfterVisualPaint(element: HTMLElement) {
   markSplitScrollMapDirty()
 }
 
-const loadingShell = '<div class="weft-mermaid-loading">正在绘制图表…</div>'
+const loadingShell = '<div class="m-mermaid-loading">正在绘制图表…</div>'
 
 const VISUAL_CODE_LANGS = new Set(['mermaid', 'mmd', 'latex', 'tex', 'math'])
 
@@ -213,8 +213,8 @@ function readCodeBlockLanguage(block: HTMLElement): string {
   return clone.textContent?.trim() ?? ''
 }
 
-export function isWeftVisualCodeBlock(block: HTMLElement): boolean {
-  if (block.querySelector('.weft-mermaid, .weft-formula')) return true
+export function isMVisualCodeBlock(block: HTMLElement): boolean {
+  if (block.querySelector('.m-mermaid, .m-formula')) return true
   return isVisualBlockLanguage(readCodeBlockLanguage(block))
 }
 
@@ -229,18 +229,18 @@ export function initialVisualPreviewShell(language: string, content: string): st
     try {
       const body = katex.renderToString(content, { throwOnError: true, displayMode: true, strict: 'ignore' })
       rememberVisualInner('formula', content, body)
-      return `<div class="weft-formula" data-src="${payload}" data-state="ready">${body}</div>`
+      return `<div class="m-formula" data-src="${payload}" data-state="ready">${body}</div>`
     } catch {
-      return `<div class="weft-formula" data-src="${payload}">${loadingShell}</div>`
+      return `<div class="m-formula" data-src="${payload}">${loadingShell}</div>`
     }
   }
 
   if (lang === 'mermaid' || lang === 'mmd') {
     const cached = peekVisualInner('mermaid', content)
     if (cached) {
-      return `<div class="weft-mermaid" data-src="${payload}" data-state="ready">${cached}</div>`
+      return `<div class="m-mermaid" data-src="${payload}" data-state="ready">${cached}</div>`
     }
-    return `<div class="weft-mermaid" data-src="${payload}">${loadingShell}</div>`
+    return `<div class="m-mermaid" data-src="${payload}">${loadingShell}</div>`
   }
 
   return null
@@ -248,7 +248,7 @@ export function initialVisualPreviewShell(language: string, content: string): st
 
 export function renderMermaid(code: string): Promise<{ svg: string; error?: string }> {
   const task = async () => {
-    const id = `weft-mermaid-${Date.now()}-${counter++}`
+    const id = `m-mermaid-${Date.now()}-${counter++}`
     try {
       const instance = await loadMermaid()
       const { svg } = await instance.render(id, normalize(code))
@@ -266,7 +266,7 @@ export function renderMermaid(code: string): Promise<{ svg: string; error?: stri
   return result as Promise<{ svg: string; error?: string }>
 }
 
-const LIGHTBOX_ID = 'weft-diagram-lightbox'
+const LIGHTBOX_ID = 'm-diagram-lightbox'
 
 type ViewBox = { x: number; y: number; w: number; h: number }
 
@@ -488,23 +488,23 @@ const INLINE_MIN_FIT = 0.72
 
 /** 正文预览：紧 viewBox + 容器全宽展示（宽图保底可读，高图可竖滚） */
 function fitMermaidSvgInPreview(svgEl: SVGSVGElement) {
-  const host = svgEl.closest('.weft-mermaid')
+  const host = svgEl.closest('.m-mermaid')
   if (!(host instanceof HTMLElement)) return
   const cw = host.clientWidth
   // 分屏/折叠时面板还没布局，测出来的是错的，等下一帧再试
   if (cw < 40) {
-    const tries = Number(svgEl.dataset.weftFitTries || '0')
+    const tries = Number(svgEl.dataset.mFitTries || '0')
     if (tries < 30) {
-      svgEl.dataset.weftFitTries = String(tries + 1)
+      svgEl.dataset.mFitTries = String(tries + 1)
       requestAnimationFrame(() => {
         if (svgEl.isConnected) fitMermaidSvgInPreview(svgEl)
       })
     } else {
-      host.dataset.weftFit = '1'
+      host.dataset.mFit = '1'
     }
     return
   }
-  delete svgEl.dataset.weftFitTries
+  delete svgEl.dataset.mFitTries
 
   const box = measureVisualBox(svgEl, 16)
   writeViewBox(svgEl, box)
@@ -531,7 +531,7 @@ function fitMermaidSvgInPreview(svgEl: SVGSVGElement) {
   host.style.overflowY = 'auto'
   host.style.minHeight = '0'
   host.style.height = 'auto'
-  host.dataset.weftFit = '1'
+  host.dataset.mFit = '1'
 }
 
 /** 缓存/首屏已带 svg 时也要立刻 fit，否则会先闪 Mermaid 原始像素尺寸 */
@@ -561,33 +561,33 @@ function openLightbox(svg: string, source: string) {
   document.getElementById(LIGHTBOX_ID)?.remove()
   const overlay = document.createElement('div')
   overlay.id = LIGHTBOX_ID
-  overlay.className = 'weft-lightbox'
+  overlay.className = 'm-lightbox'
   overlay.innerHTML = `
-    <div class="weft-lightbox__viewport">
-      <div class="weft-lightbox__stage">${svg}</div>
+    <div class="m-lightbox__viewport">
+      <div class="m-lightbox__stage">${svg}</div>
     </div>
-    <div class="weft-lightbox__dock">
-      <div class="weft-lightbox__bar">
-        <div class="weft-lightbox__zoom-group" role="group" aria-label="缩放">
+    <div class="m-lightbox__dock">
+      <div class="m-lightbox__bar">
+        <div class="m-lightbox__zoom-group" role="group" aria-label="缩放">
           <button type="button" data-act="out" title="缩小" aria-label="缩小">−</button>
-          <span class="weft-lightbox__zoom">100%</span>
+          <span class="m-lightbox__zoom">100%</span>
           <button type="button" data-act="in" title="放大" aria-label="放大">+</button>
         </div>
-        <button type="button" data-act="reset" class="weft-lightbox__chip">适应窗口</button>
-        <p class="weft-lightbox__hint">
+        <button type="button" data-act="reset" class="m-lightbox__chip">适应窗口</button>
+        <p class="m-lightbox__hint">
           <span data-hint="zoom"><kbd>滚轮</kbd>缩放</span>
           <span data-hint="ctrl"><kbd>Ctrl</kbd>+滚轮上下</span>
           <span data-hint="shift"><kbd>Shift</kbd>+滚轮左右</span>
           <span data-hint="drag">拖拽平移</span>
-          <span class="weft-lightbox__hint-esc" data-hint="esc"><kbd>Esc</kbd>关闭</span>
+          <span class="m-lightbox__hint-esc" data-hint="esc"><kbd>Esc</kbd>关闭</span>
         </p>
-        <button type="button" data-act="close" class="weft-lightbox__close" title="关闭" aria-label="关闭">×</button>
+        <button type="button" data-act="close" class="m-lightbox__close" title="关闭" aria-label="关闭">×</button>
       </div>
     </div>`
   document.body.appendChild(overlay)
-  const viewport = overlay.querySelector('.weft-lightbox__viewport') as HTMLDivElement
-  const stage = overlay.querySelector('.weft-lightbox__stage') as HTMLDivElement
-  const label = overlay.querySelector('.weft-lightbox__zoom') as HTMLSpanElement
+  const viewport = overlay.querySelector('.m-lightbox__viewport') as HTMLDivElement
+  const stage = overlay.querySelector('.m-lightbox__stage') as HTMLDivElement
+  const label = overlay.querySelector('.m-lightbox__zoom') as HTMLSpanElement
   const svgEl = stage.querySelector('svg')
   if (!(svgEl instanceof SVGSVGElement)) return
 
@@ -848,7 +848,7 @@ function openLightbox(svg: string, source: string) {
 
   const onMouseDown = (event: MouseEvent) => {
     if (event.button !== 0) return
-    if ((event.target as HTMLElement).closest('.weft-lightbox__dock')) return
+    if ((event.target as HTMLElement).closest('.m-lightbox__dock')) return
     stopPanAnim()
     txTarget = tx
     tyTarget = ty
@@ -974,7 +974,7 @@ function downloadSvgFile(svg: string, baseName: string) {
 }
 
 async function saveSvg(svg: string, source: string) {
-  const toast = useWeft.getState().showToast
+  const toast = useM.getState().showToast
   const raw = svg.trim()
   if (!raw) {
     toast('图表还在渲染，稍后再导出 SVG', 'error')
@@ -1021,13 +1021,13 @@ function applyVisualBlockPreviewDefault(
   block: HTMLElement | null | undefined,
   opts?: EnsurePreviewOptions
 ) {
-  if (!block || !isWeftVisualCodeBlock(block)) return
-  if (block.dataset.weftVisualUserEdit === '1') return
+  if (!block || !isMVisualCodeBlock(block)) return
+  if (block.dataset.mVisualUserEdit === '1') return
   const host = block.querySelector('.codemirror-host')
-  delete block.dataset.weftVisualUserEdit
-  block.dataset.weftVisualBlock = '1'
-  block.dataset.weftVisualPreviewInit = '1'
-  block.dataset.weftVisualPreviewShell = '1'
+  delete block.dataset.mVisualUserEdit
+  block.dataset.mVisualBlock = '1'
+  block.dataset.mVisualPreviewInit = '1'
+  block.dataset.mVisualPreviewShell = '1'
   if (!host) {
     syncEditLabels()
     return
@@ -1042,44 +1042,44 @@ function applyVisualBlockPreviewDefault(
 }
 
 function setVisualBlockSourceEditing(block: HTMLElement, editing: boolean) {
-  if (!isWeftVisualCodeBlock(block)) return
-  block.dataset.weftVisualBlock = '1'
+  if (!isMVisualCodeBlock(block)) return
+  block.dataset.mVisualBlock = '1'
   const toggle = block.querySelector<HTMLButtonElement>('.preview-toggle-button')
   const host = block.querySelector('.codemirror-host')
   if (editing) {
-    const shellPreview = block.dataset.weftVisualPreviewShell === '1'
-    block.dataset.weftVisualUserEdit = '1'
-    delete block.dataset.weftVisualPreviewInit
-    delete block.dataset.weftVisualPreviewShell
+    const shellPreview = block.dataset.mVisualPreviewShell === '1'
+    block.dataset.mVisualUserEdit = '1'
+    delete block.dataset.mVisualPreviewInit
+    delete block.dataset.mVisualPreviewShell
     // 壳预览时 previewOnlyMode 仍是 false，点开关会切成纯预览并摘掉分割线节点
     if (!shellPreview && toggle && host?.classList.contains('hidden')) {
       toggle.click()
     }
     host?.classList.remove('hidden')
     // 代码块平时是静态块；切到源码编辑要先让内层 CM 可编辑，focus 才会生效
-    block.dispatchEvent(new CustomEvent('weft-enable-code-edit', { bubbles: true }))
+    block.dispatchEvent(new CustomEvent('m-enable-code-edit', { bubbles: true }))
     window.requestAnimationFrame(() => {
       block.querySelector<HTMLElement>('.cm-content')?.focus()
     })
   } else {
-    delete block.dataset.weftVisualUserEdit
-    block.dataset.weftVisualPreviewInit = '1'
-    block.dataset.weftVisualPreviewShell = '1'
+    delete block.dataset.mVisualUserEdit
+    block.dataset.mVisualPreviewInit = '1'
+    block.dataset.mVisualPreviewShell = '1'
     host?.classList.add('hidden')
   }
   syncEditLabels()
 }
 
 export function toggleVisualBlockSourceEdit(block: HTMLElement) {
-  setVisualBlockSourceEditing(block, block.dataset.weftVisualUserEdit !== '1')
+  setVisualBlockSourceEditing(block, block.dataset.mVisualUserEdit !== '1')
 }
 
 /** 图右上角的「源码 / 完成」跟着当前状态走 */
 function syncEditLabels() {
   document.querySelectorAll<HTMLElement>('.milkdown-code-block').forEach((block) => {
-    const button = block.querySelector<HTMLButtonElement>('.weft-mermaid__bar [data-act="edit"]')
+    const button = block.querySelector<HTMLButtonElement>('.m-mermaid__bar [data-act="edit"]')
     if (!button) return
-    button.textContent = block.dataset.weftVisualUserEdit === '1' ? '完成' : '源码'
+    button.textContent = block.dataset.mVisualUserEdit === '1' ? '完成' : '源码'
   })
 }
 
@@ -1090,10 +1090,10 @@ function buildToolbar(
   kind: VisualBlockKind = 'mermaid'
 ) {
   const block = element.closest<HTMLElement>('.milkdown-code-block')
-  if (element.querySelector('.weft-mermaid__bar')) return
-  if (block?.querySelector('.weft-mermaid__bar')) return
+  if (element.querySelector('.m-mermaid__bar')) return
+  if (block?.querySelector('.m-mermaid__bar')) return
   const bar = document.createElement('div')
-  bar.className = 'weft-mermaid__bar'
+  bar.className = 'm-mermaid__bar'
   bar.dataset.kind = kind
   bar.innerHTML =
     kind === 'formula'
@@ -1146,7 +1146,7 @@ function markVisualPreviewError(element: HTMLElement) {
   clearBox(element)
   const block = element.closest('.milkdown-code-block')
   if (!(block instanceof HTMLElement)) return
-  block.dataset.weftVisualError = '1'
+  block.dataset.mVisualError = '1'
   block.querySelectorAll<HTMLElement>('.preview-panel, .preview').forEach((node) => {
     node.style.minHeight = '0'
     node.style.height = 'auto'
@@ -1157,27 +1157,27 @@ function markVisualPreviewError(element: HTMLElement) {
 
 function clearVisualPreviewError(element: HTMLElement) {
   const block = element.closest('.milkdown-code-block')
-  if (block instanceof HTMLElement) delete block.dataset.weftVisualError
+  if (block instanceof HTMLElement) delete block.dataset.mVisualError
 }
 
 function renderVisualSyntaxError(element: HTMLElement, title: string, message: string) {
   element.replaceChildren()
   const wrap = document.createElement('div')
-  wrap.className = 'weft-mermaid__error'
+  wrap.className = 'm-mermaid__error'
   const heading = document.createElement('div')
-  heading.className = 'weft-mermaid__error-title'
+  heading.className = 'm-mermaid__error-title'
   heading.textContent = title
   const body = document.createElement('div')
-  body.className = 'weft-mermaid__error-body'
+  body.className = 'm-mermaid__error-body'
   body.textContent = message.split('\n').slice(0, 4).join('\n')
   wrap.append(heading, body)
   const block = element.closest('.milkdown-code-block')
   const alreadyEditing =
-    block instanceof HTMLElement && block.dataset.weftVisualUserEdit === '1'
+    block instanceof HTMLElement && block.dataset.mVisualUserEdit === '1'
   if (!alreadyEditing) {
     const fix = document.createElement('button')
     fix.type = 'button'
-    fix.className = 'weft-mermaid__fix'
+    fix.className = 'm-mermaid__fix'
     fix.textContent = '编辑源码'
     fix.title = '打开源码编辑区以修改语法'
     fix.addEventListener('click', (event) => {
@@ -1196,16 +1196,16 @@ function paintFormula(element: HTMLElement) {
   const srcKey = normalize(source)
   const stamp = `${generation}`
   if (
-    element.dataset.weftSrcKey === srcKey &&
+    element.dataset.mSrcKey === srcKey &&
     element.dataset.state === 'ready' &&
     element.querySelector('.katex')
   ) {
-    if (!element.querySelector('.weft-mermaid__bar')) {
+    if (!element.querySelector('.m-mermaid__bar')) {
       buildToolbar(element, source, () => '', 'formula')
     }
     return
   }
-  element.dataset.weftSrcKey = srcKey
+  element.dataset.mSrcKey = srcKey
   clearBox(element)
   if (element.dataset.rendered === stamp && element.querySelector('.katex')) {
     buildToolbar(element, source, () => '', 'formula')
@@ -1242,19 +1242,19 @@ function paint(element: HTMLElement, theme: ResolvedTheme) {
   const srcKey = normalize(source)
   const stamp = `${generation}`
   if (
-    element.dataset.weftSrcKey === srcKey &&
+    element.dataset.mSrcKey === srcKey &&
     element.dataset.state === 'ready' &&
     element.querySelector('svg')
   ) {
     ensureMermaidPreviewFit(element)
-    if (!element.querySelector('.weft-mermaid__bar')) {
+    if (!element.querySelector('.m-mermaid__bar')) {
       buildToolbar(element, source, () => element.querySelector('svg')?.outerHTML ?? '')
     }
     return
   }
-  if (element.dataset.weftSrcKey === srcKey && element.dataset.state === 'loading') return
-  element.dataset.weftSrcKey = srcKey
-  delete element.dataset.weftFit
+  if (element.dataset.mSrcKey === srcKey && element.dataset.state === 'loading') return
+  element.dataset.mSrcKey = srcKey
+  delete element.dataset.mFit
   clearBox(element)
   if (element.dataset.rendered === stamp && element.querySelector('svg')) {
     ensureMermaidPreviewFit(element)
@@ -1321,8 +1321,8 @@ export function createMermaidObserver(): () => void {
 
     document.querySelectorAll<HTMLElement>('.milkdown-code-block').forEach((block) => {
       if (block.querySelector('.milkdown-code-block-placeholder')) return
-      if (!isWeftVisualCodeBlock(block)) return
-      if (block.dataset.weftVisualPreviewInit === '1' || block.dataset.weftVisualUserEdit === '1') return
+      if (!isMVisualCodeBlock(block)) return
+      if (block.dataset.mVisualPreviewInit === '1' || block.dataset.mVisualUserEdit === '1') return
       applyVisualBlockPreviewDefault(block)
     })
 
@@ -1334,16 +1334,16 @@ export function createMermaidObserver(): () => void {
     const ensureVisualToolbar = (node: HTMLElement, kind: VisualBlockKind) => {
       const block = node.closest<HTMLElement>('.milkdown-code-block')
       const hasBar =
-        node.querySelector('.weft-mermaid__bar') || block?.querySelector('.weft-mermaid__bar')
+        node.querySelector('.m-mermaid__bar') || block?.querySelector('.m-mermaid__bar')
       if (!hasBar) {
         const source = decodePayload(node.dataset.src || '')
         const svg = () => (kind === 'formula' ? '' : node.querySelector('svg')?.outerHTML ?? '')
         buildToolbar(node, source, svg, kind)
       }
-      if (block && block.dataset.weftVisualPreviewInit !== '1') applyVisualBlockPreviewDefault(block)
+      if (block && block.dataset.mVisualPreviewInit !== '1') applyVisualBlockPreviewDefault(block)
     }
 
-    document.querySelectorAll<HTMLElement>('.weft-formula[data-src]').forEach((node) => {
+    document.querySelectorAll<HTMLElement>('.m-formula[data-src]').forEach((node) => {
       if (splitVisualReady(node)) {
         seen.add(node)
         ensureVisualToolbar(node, 'formula')
@@ -1352,10 +1352,10 @@ export function createMermaidObserver(): () => void {
       if (seen.has(node) && node.dataset.rendered === String(generation) && node.dataset.state === 'ready') {
         const block = node.closest<HTMLElement>('.milkdown-code-block')
         const hasBar =
-          node.querySelector('.weft-mermaid__bar') || block?.querySelector('.weft-mermaid__bar')
+          node.querySelector('.m-mermaid__bar') || block?.querySelector('.m-mermaid__bar')
         if (!hasBar) {
           buildToolbar(node, decodePayload(node.dataset.src || ''), () => '', 'formula')
-        } else if (block && block.dataset.weftVisualPreviewInit !== '1') {
+        } else if (block && block.dataset.mVisualPreviewInit !== '1') {
           applyVisualBlockPreviewDefault(block)
         }
         return
@@ -1364,7 +1364,7 @@ export function createMermaidObserver(): () => void {
       seen.add(node)
       paintFormula(node)
     })
-    const nodes = document.querySelectorAll<HTMLElement>('.weft-mermaid[data-src]')
+    const nodes = document.querySelectorAll<HTMLElement>('.m-mermaid[data-src]')
     nodes.forEach((node) => {
       if (splitVisualReady(node)) {
         seen.add(node)
@@ -1374,10 +1374,10 @@ export function createMermaidObserver(): () => void {
       }
       if (node.dataset.rendered === String(generation) && node.dataset.state === 'ready') {
         const block = node.closest<HTMLElement>('.milkdown-code-block')
-        const hasBar = node.querySelector('.weft-mermaid__bar') || block?.querySelector('.weft-mermaid__bar')
+        const hasBar = node.querySelector('.m-mermaid__bar') || block?.querySelector('.m-mermaid__bar')
         if (!hasBar) {
           buildToolbar(node, decodePayload(node.dataset.src || ''), () => node.querySelector('svg')?.outerHTML ?? '')
-        } else if (block && block.dataset.weftVisualPreviewInit !== '1') {
+        } else if (block && block.dataset.mVisualPreviewInit !== '1') {
           applyVisualBlockPreviewDefault(block)
         }
         return
@@ -1400,18 +1400,18 @@ export function createMermaidObserver(): () => void {
     if (!(root instanceof Element)) return
     const pick = (el: Element) => {
       if (!(el instanceof HTMLElement)) return
-      if (el.classList.contains('weft-mermaid') && el.dataset.state === 'ready' && el.querySelector('svg')) {
+      if (el.classList.contains('m-mermaid') && el.dataset.state === 'ready' && el.querySelector('svg')) {
         ensureMermaidPreviewFit(el)
       }
     }
     pick(root)
-    root.querySelectorAll('.weft-mermaid[data-state="ready"]').forEach((el) => pick(el))
+    root.querySelectorAll('.m-mermaid[data-state="ready"]').forEach((el) => pick(el))
   }
 
   const observer = new MutationObserver((records) => {
     for (const record of records) {
       const node = record.target instanceof Element ? record.target : record.target.parentElement
-      if (node?.closest('.cm-editor, .cm-tooltip, .language-picker, .weft-lang-inline')) continue
+      if (node?.closest('.cm-editor, .cm-tooltip, .language-picker, .m-lang-inline')) continue
       record.addedNodes.forEach((added) => fitMermaidIfReady(added))
       scheduleScan()
       return
@@ -1420,26 +1420,26 @@ export function createMermaidObserver(): () => void {
   const root = document.querySelector('.app-shell') ?? document.body
   observer.observe(root, { childList: true, subtree: true })
   const onRefresh = () => scheduleScan()
-  window.addEventListener('weft:mermaid-refresh', onRefresh)
+  window.addEventListener('m:mermaid-refresh', onRefresh)
   scan()
 
   return () => {
     observer.disconnect()
-    window.removeEventListener('weft:mermaid-refresh', onRefresh)
+    window.removeEventListener('m:mermaid-refresh', onRefresh)
     if (scanTimer) window.clearTimeout(scanTimer)
   }
 }
 
 /** 仅触发扫描，不抹掉已渲染节点（分屏增量同步用） */
 export function requestMermaidScan() {
-  window.dispatchEvent(new CustomEvent('weft:mermaid-refresh'))
+  window.dispatchEvent(new CustomEvent('m:mermaid-refresh'))
 }
 
 export function refreshMermaid(options?: { invalidate?: boolean }) {
   if (options?.invalidate !== false) {
-    document.querySelectorAll<HTMLElement>('.weft-mermaid, .weft-formula').forEach((node) => {
+    document.querySelectorAll<HTMLElement>('.m-mermaid, .m-formula').forEach((node) => {
       node.dataset.rendered = ''
-      node.dataset.weftSrcKey = ''
+      node.dataset.mSrcKey = ''
     })
   }
   requestMermaidScan()
@@ -1452,7 +1452,7 @@ export function touchSplitPaneVisualShells(scope: ParentNode | null = document) 
   const root = scope ?? document
   root.querySelectorAll<HTMLElement>('.milkdown-code-block').forEach((block) => {
     if (block.querySelector('.milkdown-code-block-placeholder')) return
-    if (!isWeftVisualCodeBlock(block)) return
+    if (!isMVisualCodeBlock(block)) return
     applyVisualBlockPreviewDefault(block, { soft: true })
   })
 }

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useWeft } from '../store'
+import { useM } from '../store'
 import { Icon, type IconName } from './Icons'
 import { DIAGRAM_PRESETS } from '../lib/diagrams'
 import { bridge } from '../lib/bridge'
@@ -29,19 +29,19 @@ function flattenFiles(node: FileNode | null, out: FileNode[] = []) {
 }
 
 export function CommandPalette() {
-  const palette = useWeft((state) => state.palette)
-  const setPalette = useWeft((state) => state.setPalette)
+  const palette = useM((state) => state.palette)
+  const setPalette = useM((state) => state.setPalette)
   if (palette === 'none') return null
   return <Palette mode={palette} onClose={() => setPalette('none')} />
 }
 
 function Palette({ mode, onClose }: { mode: 'commands' | 'quickopen' | 'recent'; onClose: () => void }) {
-  const store = useWeft
-  const docs = useWeft((state) => state.docs)
-  const tree = useWeft((state) => state.tree)
-  const activePath = useWeft((state) => state.activePath)
-  const recentFiles = useWeft((state) => state.settings.recentFiles)
-  const headings = useWeft((state) => state.headings)
+  const store = useM
+  const docs = useM((state) => state.docs)
+  const tree = useM((state) => state.tree)
+  const activePath = useM((state) => state.activePath)
+  const recentFiles = useM((state) => state.settings.recentFiles)
+  const headings = useM((state) => state.headings)
   const [query, setQuery] = useState('')
   const [index, setIndex] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -58,14 +58,14 @@ function Palette({ mode, onClose }: { mode: 'commands' | 'quickopen' | 'recent';
         hint: 'Ctrl+N',
         icon: 'plus',
         group: '文件',
-        run: () => window.dispatchEvent(new CustomEvent('weft:new-file')),
+        run: () => window.dispatchEvent(new CustomEvent('m:new-file')),
       },
       {
         id: 'new-folder',
         label: '新建文件夹',
         icon: 'folder-plus',
         group: '文件',
-        run: () => window.dispatchEvent(new CustomEvent('weft:new-folder')),
+        run: () => window.dispatchEvent(new CustomEvent('m:new-folder')),
       },
       {
         id: 'open-folder',
@@ -137,7 +137,7 @@ function Palette({ mode, onClose }: { mode: 'commands' | 'quickopen' | 'recent';
               exportPdf(
                 active.name,
                 active.content,
-                active.path.startsWith('weft://') ? null : active.path
+                active.path.startsWith('m://') ? null : active.path
               )
             )
             .then((result) => {
@@ -161,7 +161,7 @@ function Palette({ mode, onClose }: { mode: 'commands' | 'quickopen' | 'recent';
               exportHtml(
                 active.content,
                 active.name,
-                active.path.startsWith('weft://') ? null : active.path
+                active.path.startsWith('m://') ? null : active.path
               )
             )
             .then((result) => {
@@ -185,7 +185,7 @@ function Palette({ mode, onClose }: { mode: 'commands' | 'quickopen' | 'recent';
               exportWord(
                 active.content,
                 active.name,
-                active.path.startsWith('weft://') ? null : active.path
+                active.path.startsWith('m://') ? null : active.path
               )
             )
             .then((result) => {
@@ -253,7 +253,7 @@ function Palette({ mode, onClose }: { mode: 'commands' | 'quickopen' | 'recent';
         hint: 'Ctrl+Shift+K',
         icon: 'source',
         group: '编辑',
-        run: () => window.dispatchEvent(new CustomEvent('weft:insert-code')),
+        run: () => window.dispatchEvent(new CustomEvent('m:insert-code')),
       },
       {
         id: 'inline-code',
@@ -261,7 +261,7 @@ function Palette({ mode, onClose }: { mode: 'commands' | 'quickopen' | 'recent';
         hint: 'Ctrl+Shift+`',
         icon: 'edit',
         group: '编辑',
-        run: () => window.dispatchEvent(new CustomEvent('weft:toggle-code')),
+        run: () => window.dispatchEvent(new CustomEvent('m:toggle-code')),
       },
       ...DIAGRAM_PRESETS.map<Entry>((preset) => ({
         id: `diagram-${preset.id}`,
@@ -271,7 +271,7 @@ function Palette({ mode, onClose }: { mode: 'commands' | 'quickopen' | 'recent';
         group: '图表',
         run: () =>
           window.dispatchEvent(
-            new CustomEvent('weft:insert-diagram', { detail: { presetId: preset.id } })
+            new CustomEvent('m:insert-diagram', { detail: { presetId: preset.id } })
           ),
       })),
     ]
@@ -287,7 +287,7 @@ function Palette({ mode, onClose }: { mode: 'commands' | 'quickopen' | 'recent';
     const keyword = (target ? target[1] : raw).trim().toLowerCase()
     const line = target ? Number(target[2]) : 0
     const openWithLine = (path: string) => {
-      const state = useWeft.getState()
+      const state = useM.getState()
       void state.openFile(path).then(() => {
         if (line > 0) jumpCodeEditorWhenReady(path, line)
       })
@@ -321,7 +321,7 @@ function Palette({ mode, onClose }: { mode: 'commands' | 'quickopen' | 'recent';
             group: '当前文档符号',
             run: () =>
               window.dispatchEvent(
-                new CustomEvent('weft:goto-heading', {
+                new CustomEvent('m:goto-heading', {
                   detail: { text: heading.text, line: heading.line },
                 })
               ),

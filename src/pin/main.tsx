@@ -1,3 +1,4 @@
+import '../lib/bridge/install'
 import { createRoot } from 'react-dom/client'
 import './pin.css'
 import { Pin } from './Pin'

@@ -94,10 +94,10 @@ export function proseTypographyCss(): string {
   background: var(--code-bg, #f0efec);
 }
 .markdown-body .math-block { margin: 1.1em 0; overflow-x: auto; text-align: center; }
-.markdown-body .weft-mermaid svg,
-.markdown-body .weft-figure svg { max-width: 100%; height: auto; }
-.markdown-body .weft-figure { margin: 1.2em 0; text-align: center; }
-.markdown-body .weft-export-error { color: #c0392b; }
+.markdown-body .m-mermaid svg,
+.markdown-body .m-figure svg { max-width: 100%; height: auto; }
+.markdown-body .m-figure { margin: 1.2em 0; text-align: center; }
+.markdown-body .m-export-error { color: #c0392b; }
 .markdown-body video { display: block; max-width: 100%; border-radius: 8px; }
 `
 }
@@ -233,9 +233,9 @@ export const PDF_CONTAINER_CSS = `
   margin: 0 0 0.7em;
 }
 /* 视频降级块：封面 + 名字 + 路径，样式与导出 HTML 一致 */
-.markdown-body .weft-export-video { margin: 1.2em 0; text-align: center; }
-.markdown-body .weft-export-video img { display: block; max-width: 100%; margin: 0 auto; }
-.markdown-body .weft-export-video__cap { display: flex; flex-direction: column; align-items: center; gap: 3px; margin-top: 8px; }
-.markdown-body .weft-export-video__name { font-size: 0.92em; font-weight: 600; color: #44443f; }
-.markdown-body .weft-export-video__path { font-size: 0.8em; color: #7a7a74; word-break: break-all; }
+.markdown-body .m-export-video { margin: 1.2em 0; text-align: center; }
+.markdown-body .m-export-video img { display: block; max-width: 100%; margin: 0 auto; }
+.markdown-body .m-export-video__cap { display: flex; flex-direction: column; align-items: center; gap: 3px; margin-top: 8px; }
+.markdown-body .m-export-video__name { font-size: 0.92em; font-weight: 600; color: #44443f; }
+.markdown-body .m-export-video__path { font-size: 0.8em; color: #7a7a74; word-break: break-all; }
 `

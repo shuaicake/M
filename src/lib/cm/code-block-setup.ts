@@ -12,11 +12,11 @@ import { AllSelection } from '@milkdown/kit/prose/state'
 let proseViewGetter: (() => ProseEditorView | null) | null = null
 
 /** 块内 Mod+A 的第二级要选全文，得拿到外层 ProseMirror 视图 */
-export function setWeftProseViewGetter(getter: (() => ProseEditorView | null) | null) {
+export function setMProseViewGetter(getter: (() => ProseEditorView | null) | null) {
   proseViewGetter = getter
 }
 
-function getWeftProseView(): ProseEditorView | null {
+function getMProseView(): ProseEditorView | null {
   try {
     return proseViewGetter?.() ?? null
   } catch {
@@ -25,14 +25,14 @@ function getWeftProseView(): ProseEditorView | null {
 }
 
 /** 压过 @codemirror/autocomplete 默认 ul{ min-width:250px } */
-const weftCompletionShellTheme = EditorView.theme({
-  '.cm-tooltip.cm-tooltip-autocomplete.weft-cm-completion': {
+const mCompletionShellTheme = EditorView.theme({
+  '.cm-tooltip.cm-tooltip-autocomplete.m-cm-completion': {
     minWidth: '0',
     width: 'fit-content',
     maxWidth: 'min(16rem, 92vw)',
     padding: '2px 3px',
   },
-  '.cm-tooltip-autocomplete.weft-cm-completion > ul': {
+  '.cm-tooltip-autocomplete.m-cm-completion > ul': {
     minWidth: '0',
     width: 'fit-content',
     maxWidth: 'min(16rem, 92vw)',
@@ -42,7 +42,7 @@ const weftCompletionShellTheme = EditorView.theme({
     flexDirection: 'column',
     alignItems: 'flex-start',
   },
-  '.cm-tooltip-autocomplete.weft-cm-completion > ul > li': {
+  '.cm-tooltip-autocomplete.m-cm-completion > ul > li': {
     width: 'fit-content',
     maxWidth: '100%',
     padding: '3px 7px',
@@ -57,14 +57,14 @@ const weftCompletionShellTheme = EditorView.theme({
  */
 
 /** 块内 Mod+A 只选当前 CM 文档，不交给外层 PM（否则会选中全部代码块）；块内已全选时再按一次升为全文 */
-const weftCodeBlockSelectAll = Prec.highest(
+const mCodeBlockSelectAll = Prec.highest(
   keymap.of([
     {
       key: 'Mod-a',
       run: (view) => {
         const length = view.state.doc.length
         const main = view.state.selection.main
-        const prose = length > 0 && main.from === 0 && main.to === length ? getWeftProseView() : null
+        const prose = length > 0 && main.from === 0 && main.to === length ? getMProseView() : null
         if (prose) {
           prose.dispatch(prose.state.tr.setSelection(new AllSelection(prose.state.doc)))
           // PM 只在自己持有焦点时才把选区写到 DOM。不把焦点交回正文的话，
@@ -86,7 +86,7 @@ const weftCodeBlockSelectAll = Prec.highest(
  * 不加 .cm-focused → 自绘光标不显示，换行 / 移动光标后光标层也不再重绘，
  * 于是新的一行上完全没有光标。只要 contentDOM 确实是 activeElement，就按已聚焦处理。
  */
-const weftFocusState = ViewPlugin.fromClass(
+const mFocusState = ViewPlugin.fromClass(
   class {
     constructor(view: EditorView) {
       const base = Object.getOwnPropertyDescriptor(EditorView.prototype, 'hasFocus')
@@ -105,7 +105,7 @@ const weftFocusState = ViewPlugin.fromClass(
  * CM 给光标写的是小数像素（行尾常见 left: 116.812px），浏览器会抗锯齿摊开，
  * 同一根 2px 光标在空行（left: 0）和行尾看起来粗细不一致。对齐到设备像素网格。
  */
-const weftSnapCursor = ViewPlugin.fromClass(
+const mSnapCursor = ViewPlugin.fromClass(
   class {
     private readonly observer: MutationObserver
 
@@ -139,11 +139,11 @@ const weftSnapCursor = ViewPlugin.fromClass(
   }
 )
 
-export function weftCodeBlockSetup(theme: Extension): Extension[] {
+export function mCodeBlockSetup(theme: Extension): Extension[] {
   return [
-    weftFocusState,
-    weftSnapCursor,
-    weftCodeBlockSelectAll,
+    mFocusState,
+    mSnapCursor,
+    mCodeBlockSelectAll,
     highlightSpecialChars(),
     drawSelection(),
     dropCursor(),
@@ -154,7 +154,7 @@ export function weftCodeBlockSetup(theme: Extension): Extension[] {
     closeBrackets(),
     autocompletion({
       icons: false,
-      tooltipClass: () => 'weft-cm-completion',
+      tooltipClass: () => 'm-cm-completion',
     }),
     keymap.of([
       ...closeBracketsKeymap,
@@ -166,6 +166,6 @@ export function weftCodeBlockSetup(theme: Extension): Extension[] {
       indentWithTab,
     ]),
     theme,
-    weftCompletionShellTheme,
+    mCompletionShellTheme,
   ]
 }

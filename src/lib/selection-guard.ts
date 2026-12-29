@@ -41,11 +41,11 @@ function isEditorTextPointerTarget(target: Element) {
   if (target.closest('span[data-type="math_inline"]')) return false
   // 工具栏上的按钮（复制、语言选择、折叠）不是文本：按在上面不该算「开始拖选」，
   // 否则刚拖出来的跨块选区会在按下那一刻就被作废，块头「复制」就读不到选区了。
-  if (target.closest('button, .tools, .copy-button, .language-button, .weft-code-toggle')) {
+  if (target.closest('button, .tools, .copy-button, .language-button, .m-code-toggle')) {
     return false
   }
   // 图片块是原子块：按住图片本体不算「正文拖选起手」，否则单击会被当成拖选起手，
-  // 直接给整块染上 .weft-range-sel（用户看到的「点一下图片变绿背景」）。
+  // 直接给整块染上 .m-range-sel（用户看到的「点一下图片变绿背景」）。
   // 从正文拖选、擦过图片块时仍由跨块选区逻辑照常整块染色（那条路径不经过这里）。
   // 图注输入框等仍按正常文本处理。
   const imageBlock = target.closest('.milkdown-image-block')
@@ -158,9 +158,9 @@ export function installEditorSelectionGuard() {
     const inCm = !!cmContent && cmContent.getAttribute('contenteditable') === 'true'
     pmCrossBlockDrag = !inCm
     cmCrossBlockDrag = inCm
-    document.documentElement.classList.toggle('weft-pm-drag-select', pmCrossBlockDrag)
+    document.documentElement.classList.toggle('m-pm-drag-select', pmCrossBlockDrag)
     if (inCm) {
-      target.closest('.milkdown-code-block')?.classList.remove('weft-range-sel')
+      target.closest('.milkdown-code-block')?.classList.remove('m-range-sel')
     }
     selectionStartListeners.forEach((fn) => {
       try {
@@ -210,7 +210,7 @@ export function installEditorSelectionGuard() {
     cmCrossBlockDrag = false
     dragPointerStart = null
     crossDragMoved = false
-    document.documentElement.classList.remove('weft-pm-drag-select')
+    document.documentElement.classList.remove('m-pm-drag-select')
     lastSelectPointer = null
   }
 
@@ -242,7 +242,7 @@ export function installEditorSelectionGuard() {
     pointerSelecting = false
     pmCrossBlockDrag = false
     cmCrossBlockDrag = false
-    document.documentElement.classList.remove('weft-pm-drag-select')
+    document.documentElement.classList.remove('m-pm-drag-select')
     document.removeEventListener('dragstart', onDragStart, true)
     document.removeEventListener('pointerdown', onPointerDown, true)
     document.removeEventListener('pointermove', onPointerMove, true)

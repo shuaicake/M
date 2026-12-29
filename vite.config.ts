@@ -1,15 +1,13 @@
 import { execFileSync } from 'node:child_process'
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
-import { weftMilkdownBlockPatch } from './vite-plugin-weft-block'
+import { milkdownBlockPatch } from './scripts/vite/plugin-milkdown-block'
 
-// 仅开发服务器可用：浏览器预览里 navigator.clipboard.readText 会被权限直接拒绝，
-// 右键菜单「粘贴」需要一条读出系统剪贴板的兜底通路（打包版走 Electron IPC）
-function weftDevClipboard(): Plugin {
+function mDevClipboard(): Plugin {
   return {
-    name: 'weft-dev-clipboard',
+    name: 'm-dev-clipboard',
     configureServer(server) {
-      server.middlewares.use('/__weft/clipboard', (_req, res) => {
+      server.middlewares.use('/__m/clipboard', (_req, res) => {
         let text = ''
         try {
           text = execFileSync(
@@ -35,12 +33,17 @@ function weftDevClipboard(): Plugin {
 
 export default defineConfig({
   base: './',
-  plugins: [weftMilkdownBlockPatch(), react(), weftDevClipboard()],
+  plugins: [milkdownBlockPatch(), react(), mDevClipboard()],
   server: {
+    // 明确绑 IPv4 回环：默认只绑 [::1]（IPv6）时，WebView2 若走 127.0.0.1 会连不上
+    // → 导航失败、窗口空白（实测 `curl 127.0.0.1:5173` 000，`curl localhost:5173` 200）。
+    host: '127.0.0.1',
     port: 5173,
     strictPort: true,
     watch: {
-      ignored: ['**/release/**', '**/dist/**'],
+      // src-tauri/target 里是 Rust 编译产物，编译期间被独占写入，
+      // chokidar 监视它们会在 Windows 上抛 EBUSY 把整个 dev server 拖崩
+      ignored: ['**/release/**', '**/dist/**', '**/src-tauri/**'],
     },
   },
   build: {
@@ -58,10 +61,13 @@ export default defineConfig({
     rollupOptions: {
       input: {
         main: 'index.html',
-        capture: 'capture.html',
-        pin: 'pin.html',
-        control: 'control.html',
-        record: 'record.html',
+        capture: 'pages/capture.html',
+        pin: 'pages/pin.html',
+        record: 'pages/record.html',
+        scroll: 'pages/scroll.html',
+        scrollmask: 'pages/scrollmask.html',
+        scrollpreview: 'pages/scrollpreview.html',
+        viewer: 'pages/viewer.html',
       },
       output: {
         manualChunks(id) {

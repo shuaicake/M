@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, type Dispatch, type SetStateAction } from 'react'
-import { useWeft } from '../store'
+import { useM } from '../store'
 import { Icon } from './Icons'
 import type { Heading } from '../types'
 
@@ -27,9 +27,9 @@ function buildTree(headings: Heading[]): OutlineNode[] {
 }
 
 export function OutlinePanel({ collapsed, setCollapsed }: Props) {
-  const headings = useWeft((state) => state.headings)
-  const activePath = useWeft((state) => state.activePath)
-  const activeHeadingId = useWeft((state) => state.activeHeadingId)
+  const headings = useM((state) => state.headings)
+  const activePath = useM((state) => state.activePath)
+  const activeHeadingId = useM((state) => state.activeHeadingId)
   const outlineRef = useRef<HTMLDivElement>(null)
 
   const tree = useMemo(() => buildTree(headings), [headings])
@@ -69,7 +69,7 @@ export function OutlinePanel({ collapsed, setCollapsed }: Props) {
 
   const jump = (heading: Heading) => {
     window.dispatchEvent(
-      new CustomEvent('weft:goto-heading', {
+      new CustomEvent('m:goto-heading', {
         detail: { text: heading.text, line: heading.line },
       })
     )

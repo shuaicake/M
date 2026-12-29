@@ -23,12 +23,12 @@ export function clamp(value: number, min: number, max: number) {
  * 与 CSP 的 media-src m-media://file 对应。
  * 浏览器预览没有主进程协议，退回 file:// 方便 vite 调试。
  *
- * 编辑器里的 ProseMirror 插件（非 React 组件）也需要同步构造媒体地址，走 window.weft.video.mediaUrl
+ * 编辑器里的 ProseMirror 插件（非 React 组件）也需要同步构造媒体地址，走 window.m.video.mediaUrl
  * （由 preload.cjs 用同一套规则暴露；contextBridge 暴露的对象不可扩展，不能从渲染层再挂属性）。
  */
 export function mediaUrl(path: string) {
   const normalized = path.replace(/\\/g, '/')
-  if (window.weft?.isElectron) return window.weft.video?.mediaUrl(normalized) ?? `m-media://file/${normalized}`
+  if (window.m?.isElectron) return window.m.video?.mediaUrl(normalized) ?? `m-media://file/${normalized}`
   return `file:///${encodeURI(normalized).replace(/#/g, '%23').replace(/\?/g, '%3F')}`
 }
 

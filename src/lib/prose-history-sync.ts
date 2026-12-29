@@ -1,12 +1,12 @@
 import { isHistoryTransaction } from '@milkdown/kit/prose/history'
 import { Plugin, PluginKey } from '@milkdown/kit/prose/state'
 
-const weftHistorySyncKey = new PluginKey('weft-history-sync')
+const mHistorySyncKey = new PluginKey('m-history-sync')
 
 /**
  * 撤销/重做后把正文 Markdown 写回 store，避免 store 仍是粘贴后内容、把撤销「顶回去」。
  */
-export function createWeftHistorySyncPlugin(
+export function createMHistorySyncPlugin(
   resolve: () => {
     getMarkdown: () => string
     shouldEmit: () => boolean
@@ -14,7 +14,7 @@ export function createWeftHistorySyncPlugin(
   } | null
 ) {
   return new Plugin({
-    key: weftHistorySyncKey,
+    key: mHistorySyncKey,
     appendTransaction(transactions, oldState, newState) {
       if (!transactions.some((tr) => isHistoryTransaction(tr))) return null
       if (newState.doc.eq(oldState.doc)) return null

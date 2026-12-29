@@ -1,5 +1,7 @@
+import '../lib/bridge/install'
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import { invoke } from '../lib/bridge/tauri'
 import { encodeGif, type GifFrame } from './gif'
 import {
   RECORD_FPS_OPTIONS,
@@ -282,6 +284,29 @@ function Recorder() {
   const [busy, setBusy] = useState(false)
   const [textAt, setTextAt] = useState<{ x: number; y: number } | null>(null)
   const [markCount, setMarkCount] = useState(0)
+  const barDragRef = useRef<{ startY: number; startTop: number; originX: number } | null>(null)
+  const onBarGripDown = async (event: React.PointerEvent) => {
+    event.preventDefault()
+    event.currentTarget.setPointerCapture(event.pointerId)
+    barDragRef.current = null
+    try {
+      const origin = await invoke<{ x: number; y: number }>('capture_toolbar_position')
+      barDragRef.current = { startY: event.screenY, startTop: origin.y, originX: origin.x }
+    } catch {
+      barDragRef.current = null
+    }
+  }
+  const onBarGripMove = (event: React.PointerEvent) => {
+    const drag = barDragRef.current
+    if (!drag) return
+    void invoke('capture_toolbar_move', {
+      x: drag.originX,
+      y: drag.startTop + (event.screenY - drag.startY),
+    }).catch(() => {})
+  }
+  const onBarGripUp = () => {
+    barDragRef.current = null
+  }
   const pausedRef = useRef(false)
   const toolRef = useRef<Tool | null>(null)
   const micRef = useRef<MediaStream | null>(null)
@@ -322,7 +347,7 @@ function Recorder() {
     recordClickHighlight?: boolean
     recordKeyEcho?: boolean
   }) => {
-    void window.weft?.settings.set(patch)
+    void window.m?.settings.set(patch)
   }
 
   useEffect(() => {
@@ -330,20 +355,20 @@ function Recorder() {
   }, [paused])
 
   useEffect(() => {
-    void window.weft?.settings.get().then((raw) => {
+    void window.m?.settings.get().then((raw) => {
       const m = raw.recordMode === 'fast' ? 'fast' : 'normal'
       setMode(m)
       setFps(clampRecordFps(raw.recordFps ?? defaultFpsForMode(m)))
       setClickHl(!!raw.recordClickHighlight)
       setKeyEcho(!!raw.recordKeyEcho)
     })
-    void window.weft?.capture.recordInfo().then((next) => {
+    void window.m?.capture.recordInfo().then((next) => {
       if (next) setInfo(next as Info)
     })
     const setPass = (pass: boolean) => {
       if (passRef.current === pass) return
       passRef.current = pass
-      window.weft?.capture.recordPass(pass)
+      window.m?.capture.recordPass(pass)
     }
     setPass(true)
     const onMove = (event: PointerEvent) => {
@@ -362,7 +387,7 @@ function Recorder() {
   }, [])
 
   useEffect(() => {
-    const off = window.weft?.capture.onRecordDemo?.((payload) => {
+    const off = window.m?.capture.onRecordDemo?.((payload) => {
       const canvas = inkRef.current
       if (!info || !canvas) return
       const region = { x: info.x, y: info.y, width: info.width, height: info.height }
@@ -403,13 +428,13 @@ function Recorder() {
   const release = () => {
     if (rafRef.current) cancelAnimationFrame(rafRef.current)
     rafRef.current = 0
-    void window.weft?.capture.recordDemoStop?.()
+    void window.m?.capture.recordDemoStop?.()
     stopRef.current()
     stopRef.current = () => {}
   }
 
   const begin = async () => {
-    const cap = window.weft?.capture
+    const cap = window.m?.capture
     if (!cap || running || busy) return
     release()
     setNote('')
@@ -618,7 +643,7 @@ function Recorder() {
     })
 
   const saveVideo = async () => {
-    const cap = window.weft?.capture
+    const cap = window.m?.capture
     if (!cap || busy) return
     setBusy(true)
     setNote('保存视频')
@@ -637,7 +662,7 @@ function Recorder() {
   }
 
   const saveGif = async () => {
-    const cap = window.weft?.capture
+    const cap = window.m?.capture
     if (!cap || busy) return
     if (!framesRef.current.length) {
       setNote('还没有画面')
@@ -875,7 +900,16 @@ function Recorder() {
       {note ? <div className="rec-note">{note}</div> : null}
 
       <div className="rec-bar">
-        <button type="button" className="rec-grip" title="拖动" aria-label="拖动">
+        <button
+          type="button"
+          className="rec-grip"
+          title="拖动工具条"
+          aria-label="拖动"
+          onPointerDown={(event) => void onBarGripDown(event)}
+          onPointerMove={onBarGripMove}
+          onPointerUp={onBarGripUp}
+          onPointerCancel={onBarGripUp}
+        >
           <Icon name="grip" />
         </button>
         <span className="rec-time">{clock}</span>
@@ -946,7 +980,7 @@ function Recorder() {
         >
           <Icon name="undo" />
         </button>
-        <button title="关闭" onClick={() => void window.weft?.capture.recordClose()}>
+        <button title="关闭" onClick={() => void window.m?.capture.recordClose()}>
           <Icon name="close" />
         </button>
         <button title="重新录" onClick={resetTake}>
@@ -961,7 +995,7 @@ function Recorder() {
                 checked={sysOn}
                 onChange={(event) => {
                   setSysOn(event.target.checked)
-                  void window.weft?.capture.recordAudio(event.target.checked)
+                  void window.m?.capture.recordAudio(event.target.checked)
                 }}
               />
               录制系统音频

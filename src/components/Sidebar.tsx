@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useWeft } from '../store'
+import { useM } from '../store'
 import { Icon, type IconName } from './Icons'
 import { FileTree } from './FileTree'
 import { OutlinePanel } from './OutlinePanel'
@@ -22,24 +22,24 @@ const titles: Record<SidebarTab, string> = {
 }
 
 export function Sidebar() {
-  const sidebarTab = useWeft((state) => state.sidebarTab)
-  const sidebarOpen = useWeft((state) => state.sidebarOpen)
-  const setSidebarTab = useWeft((state) => state.setSidebarTab)
-  const toggleSidebar = useWeft((state) => state.toggleSidebar)
-  const width = useWeft((state) => state.settings.sidebarWidth)
-  const setSidebarWidth = useWeft((state) => state.setSidebarWidth)
-  const setSettingsOpen = useWeft((state) => state.setSettingsOpen)
-  const focusMode = useWeft((state) => state.settings.focusMode)
-  const setFocusMode = useWeft((state) => state.setFocusMode)
-  const rootPath = useWeft((state) => state.rootPath)
-  const refreshTree = useWeft((state) => state.refreshTree)
-  const headings = useWeft((state) => state.headings)
-  const settings = useWeft((state) => state.settings)
-  const openFolder = useWeft((state) => state.openFolder)
-  const openFileDialog = useWeft((state) => state.openFileDialog)
-  const loadFolder = useWeft((state) => state.loadFolder)
-  const openFile = useWeft((state) => state.openFile)
-  const refreshOutline = useWeft((state) => state.refreshOutline)
+  const sidebarTab = useM((state) => state.sidebarTab)
+  const sidebarOpen = useM((state) => state.sidebarOpen)
+  const setSidebarTab = useM((state) => state.setSidebarTab)
+  const toggleSidebar = useM((state) => state.toggleSidebar)
+  const width = useM((state) => state.settings.sidebarWidth)
+  const setSidebarWidth = useM((state) => state.setSidebarWidth)
+  const setSettingsOpen = useM((state) => state.setSettingsOpen)
+  const focusMode = useM((state) => state.settings.focusMode)
+  const setFocusMode = useM((state) => state.setFocusMode)
+  const rootPath = useM((state) => state.rootPath)
+  const refreshTree = useM((state) => state.refreshTree)
+  const headings = useM((state) => state.headings)
+  const settings = useM((state) => state.settings)
+  const openFolder = useM((state) => state.openFolder)
+  const openFileDialog = useM((state) => state.openFileDialog)
+  const loadFolder = useM((state) => state.loadFolder)
+  const openFile = useM((state) => state.openFile)
+  const refreshOutline = useM((state) => state.refreshOutline)
   const [openMenu, setOpenMenu] = useState<{ x: number; y: number } | null>(null)
   const [newMenu, setNewMenu] = useState<{ x: number; y: number } | null>(null)
   const [outlineCollapsed, setOutlineCollapsed] = useState<Set<string>>(new Set())
@@ -124,12 +124,12 @@ export function Sidebar() {
       label: '新建文件',
       icon: 'file',
       hint: 'Ctrl+N',
-      onClick: () => window.dispatchEvent(new CustomEvent('weft:new-file')),
+      onClick: () => window.dispatchEvent(new CustomEvent('m:new-file')),
     },
     {
       label: '新建文件夹',
       icon: 'folder-plus',
-      onClick: () => window.dispatchEvent(new CustomEvent('weft:new-folder')),
+      onClick: () => window.dispatchEvent(new CustomEvent('m:new-folder')),
     },
   ]
 
@@ -245,7 +245,7 @@ export function Sidebar() {
                   <button
                     className="icon-btn"
                     title="刷新搜索结果"
-                    onClick={() => window.dispatchEvent(new CustomEvent('weft:refresh-search'))}
+                    onClick={() => window.dispatchEvent(new CustomEvent('m:refresh-search'))}
                   >
                     <Icon name="refresh" size={14} />
                   </button>
