@@ -148,7 +148,7 @@ async function readClipboardText(): Promise<string> {
     /* 浏览器里常被权限拒绝，再试开发服务器 */
   }
   try {
-    const res = await fetch('/__weft/clipboard', { cache: 'no-store' })
+    const res = await fetch('/__m/clipboard', { cache: 'no-store' })
     if (!res.ok) return ''
     const data = (await res.json()) as { text?: string }
     return typeof data.text === 'string' ? data.text : ''

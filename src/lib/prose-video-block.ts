@@ -3,9 +3,9 @@
  *
  * `![说明](assets/demo.mp4)` 在文档模型里仍是 Crepe 的 image-block 节点（序列化保真不变），
  * 这里只改视图层：
- *   1. 给每个「src 是视频」的图片节点挂 Decoration.node 标记（class `weft-video-block`），
+ *   1. 给每个「src 是视频」的图片节点挂 Decoration.node 标记（class `m-video-block`），
  *      CSS 把节点自带的图片块彻底隐藏（编辑态、阅读态都隐藏），避免空块占位与光标落进去；
- *   2. 在节点位置挂一个空的占位 widget（`.weft-embed-video-host`），外层 React 的 EmbeddedVideo
+ *   2. 在节点位置挂一个空的占位 widget（`.m-embed-video-host`），外层 React 的 EmbeddedVideo
  *      把共用播放器 portal 到这个占位上。widget 的 stopEvent 让 ProseMirror 忽略播放器内部的
  *      鼠标 / 键盘 / 滚轮事件，编辑时点控件不会移动正文光标，打字也不会被播放器快捷键干扰；
  *   3. 编辑态与阅读态用同一套渲染，外观、按钮、尺寸保持一致。
@@ -64,9 +64,9 @@ export function collectEmbeddedVideos(doc: ProseNode): EmbeddedVideoInfo[] {
   return found
 }
 
-export const VIDEO_BLOCK_CLASS = 'weft-video-block'
-export const VIDEO_BLOCK_SRC_ATTR = 'data-weft-video-src'
-export const VIDEO_BLOCK_CAPTION_ATTR = 'data-weft-video-caption'
+export const VIDEO_BLOCK_CLASS = 'm-video-block'
+export const VIDEO_BLOCK_SRC_ATTR = 'data-m-video-src'
+export const VIDEO_BLOCK_CAPTION_ATTR = 'data-m-video-caption'
 
 /** 从 DOM 上读回视频节点的元信息（用于「进入播放器」按钮与阅读态定位） */
 export function videoInfoFromDom(el: Element | null): { src: string; caption: string } | null {
@@ -78,11 +78,11 @@ export function videoInfoFromDom(el: Element | null): { src: string; caption: st
   }
 }
 
-export const videoBlockPluginKey = new PluginKey('weft-video-block')
+export const videoBlockPluginKey = new PluginKey('m-video-block')
 
 function createHostWidget(index: number, src: string): HTMLElement {
   const host = document.createElement('div')
-  host.className = 'weft-embed-video-host'
+  host.className = 'm-embed-video-host'
   host.dataset.videoIndex = String(index)
   host.dataset.videoSrc = src
   return host
@@ -112,7 +112,7 @@ function buildDecorations(doc: ProseNode): DecorationSet {
     decos.push(
       Decoration.widget(pos, () => createHostWidget(index, src), {
         side: -1,
-        key: `weft-video-host:${index}:${src}`,
+        key: `m-video-host:${index}:${src}`,
         ignoreSelection: true,
         stopEvent: () => true,
       })

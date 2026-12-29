@@ -5,9 +5,9 @@
  */
 import { Plugin, PluginKey } from '@milkdown/kit/prose/state'
 
-const key = new PluginKey('weft-prose-caret')
+const key = new PluginKey('m-prose-caret')
 
-export function weftProseCaretPlugin() {
+export function mProseCaretPlugin() {
   return new Plugin({
     key,
     view(view) {
@@ -17,13 +17,13 @@ export function weftProseCaretPlugin() {
       if (getComputedStyle(host).position === 'static') host.style.position = 'relative'
 
       const caret = doc.createElement('div')
-      caret.className = 'weft-prose-caret'
+      caret.className = 'm-prose-caret'
       caret.setAttribute('aria-hidden', 'true')
       host.appendChild(caret)
 
       const hide = () => {
         caret.style.display = 'none'
-        view.dom.classList.remove('weft-caret-overlay')
+        view.dom.classList.remove('m-caret-overlay')
       }
 
       const place = () => {
@@ -63,11 +63,11 @@ export function weftProseCaretPlugin() {
         caret.style.left = snap(coords.left - hostRect.left)
         caret.style.top = snap(coords.top - hostRect.top)
         caret.style.height = snap(height)
-        view.dom.classList.add('weft-caret-overlay')
+        view.dom.classList.add('m-caret-overlay')
         // 每次移动后重置闪烁，保证刚敲完字时是实心的
-        caret.classList.remove('weft-prose-caret-blink')
+        caret.classList.remove('m-prose-caret-blink')
         void caret.offsetWidth
-        caret.classList.add('weft-prose-caret-blink')
+        caret.classList.add('m-prose-caret-blink')
       }
 
       // focusout 触发时 activeElement 可能还没落到新元素上，补一帧再判一次
@@ -90,7 +90,7 @@ export function weftProseCaretPlugin() {
           doc.removeEventListener('focusout', onFocusChange)
           win?.removeEventListener('resize', place)
           caret.remove()
-          view.dom.classList.remove('weft-caret-overlay')
+          view.dom.classList.remove('m-caret-overlay')
         },
       }
     },

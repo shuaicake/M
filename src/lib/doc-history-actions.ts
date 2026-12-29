@@ -1,4 +1,4 @@
-import { useWeft } from '../store'
+import { useM } from '../store'
 import { redoChange, undoChange } from './doc-history'
 
 /**
@@ -8,14 +8,14 @@ import { redoChange, undoChange } from './doc-history'
 let lastApply: { path: string; markdown: string; at: number } | null = null
 
 function contentOf(path: string): string | null {
-  const doc = useWeft.getState().docs.find((item) => item.path === path && item.kind === 'markdown')
+  const doc = useM.getState().docs.find((item) => item.path === path && item.kind === 'markdown')
   return doc ? doc.content : null
 }
 
 function dispatch(path: string, next: string) {
   lastApply = { path, markdown: next, at: Date.now() }
   // skipHistory：这次改动本身不能再记一步，否则撤销会「原地踏步」
-  useWeft.getState().updateDoc(path, next, { skipHistory: true })
+  useM.getState().updateDoc(path, next, { skipHistory: true })
 }
 
 export function undoMarkdownDoc(path: string): boolean {

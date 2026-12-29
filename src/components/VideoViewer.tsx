@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { bridge } from '../lib/bridge'
-import { useWeft } from '../store'
+import { useM } from '../store'
 import { isVideoPath, mediaUrl } from '../lib/video-media'
 import { VideoPlayer } from './VideoPlayer'
 
@@ -44,7 +44,7 @@ export function VideoViewer({ path, name, active = true }: Props) {
   const [lastMtime, setLastMtime] = useState(0)
 
   // 文件在外部被改写 / 替换时 bump，换源重新加载
-  const mtime = useWeft((state) => state.docs.find((doc) => doc.path === path)?.mtime ?? 0)
+  const mtime = useM((state) => state.docs.find((doc) => doc.path === path)?.mtime ?? 0)
   useEffect(() => {
     if (mtime && lastMtime && mtime !== lastMtime) setReloadToken((n) => n + 1)
     setLastMtime(mtime)
@@ -58,7 +58,7 @@ export function VideoViewer({ path, name, active = true }: Props) {
   const openDoc = useCallback(
     async (target: string) => {
       if (normalizedPath(target) === normalizedPath(path)) return
-      await useWeft.getState().openFile(target)
+      await useM.getState().openFile(target)
     },
     [path]
   )
@@ -76,10 +76,10 @@ export function VideoViewer({ path, name, active = true }: Props) {
     const file = event.dataTransfer?.files?.[0]
     if (!file) return
     event.preventDefault()
-    const droppedPath = window.weft?.file?.pathForFile(file) || ''
+    const droppedPath = window.m?.file?.pathForFile(file) || ''
     if (!droppedPath) return
     if (!isVideoPath(droppedPath)) {
-      useWeft.getState().showToast('只能拖入视频文件', 'error')
+      useM.getState().showToast('只能拖入视频文件', 'error')
       return
     }
     void openDoc(droppedPath)

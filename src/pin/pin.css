@@ -2,6 +2,11 @@
   box-sizing: border-box;
 }
 
+:root {
+  /* 贴图窗口四周给光晕留的透明边距，必须与 Rust 的 PIN_GLOW_PAD 一致 */
+  --pin-pad: 16px;
+}
+
 html,
 body,
 #root {
@@ -12,16 +17,67 @@ body,
   overflow: hidden;
   background: transparent;
   user-select: none;
-  cursor: move;
+  cursor: default;
 }
 
 .pin-wrap {
   position: relative;
   width: 100%;
   height: 100%;
-  overflow: hidden;
   background: transparent;
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55);
+}
+
+/* 图片本体：四周留出 --pin-pad 的透明区，外圈光晕学 PixPin ——
+   非激活灰色、激活蓝色、锁定橙色、鼠标穿透绿色（box-shadow 画在图片外侧） */
+.pin-card {
+  position: absolute;
+  inset: var(--pin-pad);
+  background: #101114;
+  /* 未选中：细灰边 + 很轻的一圈柔光，不再糊一大团 */
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.1),
+    0 0 7px 1px rgba(178, 182, 190, 0.38);
+  transition: box-shadow 0.16s ease;
+}
+
+/* 首次显示那一帧不做阴影过渡，避免贴图出现时颜色渐变“动一下” */
+.pin-wrap:not(.is-shown) .pin-card {
+  transition: none;
+}
+
+/* 选中 / 鼠标悬停（PixPin 同款）：没有硬边框，只有一圈向外扩散的蓝色柔光 */
+.pin-wrap.is-active .pin-card,
+.pin-wrap:hover:not(.is-locked):not(.is-through) .pin-card {
+  box-shadow:
+    0 0 6px 2px rgba(51, 136, 255, 1),
+    0 0 14px 1px rgba(51, 136, 255, 0.35);
+}
+
+.pin-wrap.is-locked .pin-card,
+.pin-wrap.is-locked:hover .pin-card {
+  box-shadow:
+    0 0 6px 2px rgba(245, 166, 35, 0.95),
+    0 0 14px 1px rgba(245, 166, 35, 0.32);
+}
+
+.pin-wrap.is-through .pin-card,
+.pin-wrap.is-through:hover .pin-card {
+  box-shadow:
+    0 0 6px 2px rgba(52, 199, 89, 0.95),
+    0 0 14px 1px rgba(52, 199, 89, 0.32);
+}
+
+.pin-wrap.no-shadow .pin-card,
+.pin-wrap.no-shadow:hover .pin-card {
+  box-shadow: none !important;
+}
+
+.pin-wrap.is-locked {
+  cursor: default;
+}
+
+.pin-wrap.is-through {
+  cursor: move;
 }
 
 .pin-img {
@@ -32,69 +88,290 @@ body,
   pointer-events: none;
 }
 
-.pin-bar {
+/* 拖边 / 拖角缩放贴图（无可见手柄，鼠标移到边缘显示缩放光标） */
+.pin-rz {
   position: absolute;
-  left: 6px;
-  top: 6px;
-  display: flex;
-  gap: 1px;
-  padding: 2px;
-  border-radius: 7px;
-  background: rgba(32, 32, 34, 0.92);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 120ms ease;
-}
-
-.pin-wrap:hover .pin-bar {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.pin-bar button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
+  z-index: 5;
   padding: 0;
+  margin: 0;
   border: none;
-  border-radius: 5px;
   background: transparent;
-  color: rgba(244, 244, 245, 0.92);
+  touch-action: none;
+}
+
+.pin-rz-n {
+  left: calc(var(--pin-pad) + 10px);
+  right: calc(var(--pin-pad) + 10px);
+  top: var(--pin-pad);
+  height: 6px;
+  cursor: ns-resize;
+}
+
+.pin-rz-s {
+  left: calc(var(--pin-pad) + 10px);
+  right: calc(var(--pin-pad) + 10px);
+  bottom: var(--pin-pad);
+  height: 6px;
+  cursor: ns-resize;
+}
+
+.pin-rz-w {
+  top: calc(var(--pin-pad) + 10px);
+  bottom: calc(var(--pin-pad) + 10px);
+  left: var(--pin-pad);
+  width: 6px;
+  cursor: ew-resize;
+}
+
+.pin-rz-e {
+  top: calc(var(--pin-pad) + 10px);
+  bottom: calc(var(--pin-pad) + 10px);
+  right: var(--pin-pad);
+  width: 6px;
+  cursor: ew-resize;
+}
+
+.pin-rz-nw {
+  left: var(--pin-pad);
+  top: var(--pin-pad);
+  width: 12px;
+  height: 12px;
+  cursor: nwse-resize;
+}
+
+.pin-rz-ne {
+  right: var(--pin-pad);
+  top: var(--pin-pad);
+  width: 12px;
+  height: 12px;
+  cursor: nesw-resize;
+}
+
+.pin-rz-sw {
+  left: var(--pin-pad);
+  bottom: var(--pin-pad);
+  width: 12px;
+  height: 12px;
+  cursor: nesw-resize;
+}
+
+.pin-rz-se {
+  right: var(--pin-pad);
+  bottom: var(--pin-pad);
+  width: 12px;
+  height: 12px;
+  cursor: nwse-resize;
+}
+
+/* 鼠标穿透时的小工具条：按住可拖动贴图，点按钮退出穿透 */
+.pin-through {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(var(--pin-pad) + 12px);
+  width: fit-content;
+  margin: 0 auto;
+  z-index: 14;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 12px);
+  padding: 5px 6px 5px 11px;
+  border-radius: 12px;
+  background: rgba(20, 20, 23, 0.94);
+  box-shadow:
+    0 8px 24px rgba(0, 0, 0, 0.42),
+    inset 0 0 0 1px rgba(52, 199, 89, 0.5);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  backdrop-filter: blur(14px) saturate(140%);
+  color: #f4f5f7;
+  font-family: 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: move;
+}
+
+.pin-through__dot {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: #34c759;
+  box-shadow: 0 0 8px rgba(52, 199, 89, 0.85);
+}
+
+.pin-through__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pin-through button {
+  flex: none;
+  height: 24px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 7px;
+  background: #34c759;
+  color: #06210f;
+  font: inherit;
+  font-weight: 600;
   cursor: pointer;
+  transition: background 0.12s ease;
 }
 
-.pin-bar svg {
-  width: 15px;
-  height: 15px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.7;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
-.pin-bar button:hover {
-  background: rgba(255, 255, 255, 0.1);
-}
-
-.pin-bar button.is-close:hover {
-  background: rgba(255, 90, 82, 0.2);
-  color: #ffc2bc;
+.pin-through button:hover {
+  background: #4bd46d;
 }
 
 .pin-tip {
   position: absolute;
-  left: 50%;
-  bottom: 8px;
-  transform: translateX(-50%);
-  padding: 3px 8px;
-  border-radius: 6px;
-  background: rgba(20, 22, 26, 0.88);
+  left: 0;
+  right: 0;
+  top: calc(var(--pin-pad) + 10px);
+  z-index: 30;
+  width: fit-content;
+  margin: 0 auto;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(20, 20, 23, 0.92);
+  box-shadow:
+    0 6px 16px rgba(0, 0, 0, 0.36),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
   color: #fff;
   font-family: 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif;
-  font-size: 11.5px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
   pointer-events: none;
+  animation: pin-tip-in 0.14s ease;
+}
+
+@keyframes pin-tip-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* 文字选择层：高亮 / 文字修饰（荧光笔、波浪线、直线、删除线）与划选高亮 */
+.pin-text-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.pin-wrap.over-text {
+  cursor: text;
+}
+
+/* 划选文字后弹出的文本菜单（PixPin 同款：复制 / 荧光笔 / 波浪线 / 直线 / 删除线） */
+.pin-text-menu {
+  position: absolute;
+  z-index: 40;
+  display: flex;
+  align-items: stretch;
+  gap: 1px;
+  max-width: calc(100% - 12px);
+  padding: 5px 6px;
+  border-radius: 12px;
+  background: rgba(20, 20, 23, 0.94);
+  box-shadow:
+    0 10px 28px rgba(0, 0, 0, 0.45),
+    0 2px 6px rgba(0, 0, 0, 0.3),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  backdrop-filter: blur(14px) saturate(140%);
+  color: #f4f5f7;
+  font-family: 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif;
+  cursor: default;
+  animation: pin-tip-in 0.12s ease;
+}
+
+.pin-text-menu button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 46px;
+  padding: 5px 7px 4px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: #e9eaee;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background 0.12s ease,
+    color 0.12s ease;
+}
+
+.pin-text-menu button:hover {
+  background: rgba(255, 255, 255, 0.13);
+  color: #fff;
+}
+
+.pin-text-menu button:active {
+  transform: scale(0.94);
+}
+
+.pin-text-menu svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.85;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.pin-tm__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  font-family: 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 20px;
+  color: #f4f5f7;
+}
+
+.pin-tm__icon.is-highlight {
+  background: linear-gradient(
+    transparent 46%,
+    rgba(255, 214, 64, 0.85) 46%,
+    rgba(255, 214, 64, 0.85) 88%,
+    transparent 88%
+  );
+  border-radius: 2px;
+}
+
+.pin-tm__icon.is-wavy {
+  text-decoration: underline wavy #3388ff 1.5px;
+  text-underline-offset: 3px;
+}
+
+.pin-tm__icon.is-line {
+  text-decoration: underline solid #3388ff 2px;
+  text-underline-offset: 3px;
+}
+
+.pin-tm__icon.is-strike {
+  text-decoration: line-through #e5484d 2px;
 }

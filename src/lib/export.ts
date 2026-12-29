@@ -80,7 +80,7 @@ function baseName(name: string) {
 /** 导出阶段把绝对路径包成 m-media 地址（导出的渲染同一窗口里，协议可用） */
 function withMediaProtocol(absolute: string) {
   const normalized = absolute.replace(/\\/g, '/')
-  if (window.weft?.isElectron && window.weft?.video?.mediaUrl) return window.weft.video.mediaUrl(normalized)
+  if (window.m?.isElectron && window.m?.video?.mediaUrl) return window.m.video.mediaUrl(normalized)
   return `file:///${encodeURI(normalized).replace(/#/g, '%23').replace(/\?/g, '%3F')}`
 }
 
@@ -136,7 +136,7 @@ async function inlineImages(container: HTMLElement, docPath: string | null) {
  * 用与编辑器相同的 renderMermaid（同一主题、同一套配置），单个失败不中断后续图表。
  */
 async function renderMermaidCharts(container: HTMLElement) {
-  const charts = Array.from(container.querySelectorAll<HTMLElement>('.weft-mermaid'))
+  const charts = Array.from(container.querySelectorAll<HTMLElement>('.m-mermaid'))
   if (!charts.length) return
   const theme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'
   setMermaidTheme(theme)
@@ -146,7 +146,7 @@ async function renderMermaidCharts(container: HTMLElement) {
       try {
         const { svg } = await renderMermaid(source)
         const figure = document.createElement('figure')
-        figure.className = 'weft-figure'
+        figure.className = 'm-figure'
         if (svg) figure.innerHTML = svg
         else {
           const pre = document.createElement('pre')
@@ -177,14 +177,14 @@ async function renderMermaidCharts(container: HTMLElement) {
  * 在 DOM 层直接改写（不再用正则拼 HTML 字符串）。
  */
 async function inlineVideos(container: HTMLElement, docPath: string | null) {
-  const videos = Array.from(container.querySelectorAll<HTMLVideoElement>('video.weft-export-video'))
+  const videos = Array.from(container.querySelectorAll<HTMLVideoElement>('video.m-export-video'))
   if (!videos.length) return
   const baseDir = docPath ? docPath.replace(/[\\/][^\\/]*$/, '').replace(/\\/g, '/') : ''
   for (const video of videos) {
     const raw = (video.getAttribute('src') || '').trim()
     const name = video.textContent?.trim() || raw.split(/[\\/?#]/).pop() || '视频'
     const figure = document.createElement('figure')
-    figure.className = 'weft-export-video'
+    figure.className = 'm-export-video'
     let absolute = ''
     if (/^https?:\/\//i.test(raw)) {
       // 在线直链：不抽帧（多数不给 CORS）
@@ -209,15 +209,15 @@ async function inlineVideos(container: HTMLElement, docPath: string | null) {
       }
     }
     const cap = document.createElement('figcaption')
-    cap.className = 'weft-export-video__cap'
+    cap.className = 'm-export-video__cap'
     const nameEl = document.createElement('span')
-    nameEl.className = 'weft-export-video__name'
+    nameEl.className = 'm-export-video__name'
     nameEl.textContent = `▶ ${name}`
     cap.appendChild(nameEl)
     const pathText = absolute || raw
     if (pathText) {
       const pathEl = document.createElement('span')
-      pathEl.className = 'weft-export-video__path'
+      pathEl.className = 'm-export-video__path'
       pathEl.textContent = pathText
       cap.appendChild(pathEl)
     }
@@ -276,9 +276,9 @@ async function rasterizeSvg(svgMarkup: string): Promise<{ dataUrl: string; width
   }
 }
 
-/** docx 不支持内联 SVG：把 .weft-figure svg 栅格化成 <img>；失败退回源码 / 丢弃 */
+/** docx 不支持内联 SVG：把 .m-figure svg 栅格化成 <img>；失败退回源码 / 丢弃 */
 async function prepareSvgForDocx(container: HTMLElement) {
-  const figures = Array.from(container.querySelectorAll<HTMLElement>('.weft-figure'))
+  const figures = Array.from(container.querySelectorAll<HTMLElement>('.m-figure'))
   for (const figure of figures) {
     const svg = figure.querySelector('svg')
     if (!svg) continue
@@ -553,12 +553,12 @@ ${head}
 
 /**
  * 导出目标选择：弹系统另存对话框。
- * 探针（CDP）在 contextBridge 下无法替换 window.weft.dialog.saveAs，
- * 因此预留一个只在页面显式设置时才生效的旁路口：window.__weftExportSaveTarget(fileName) → 目标路径。
+ * 探针（CDP）在 contextBridge 下无法替换 window.m.dialog.saveAs，
+ * 因此预留一个只在页面显式设置时才生效的旁路口：window.__mExportSaveTarget(fileName) → 目标路径。
  * 生产环境不会设置它，始终走系统对话框。
  */
 async function pickSaveTarget(options: { title: string; defaultPath: string; filters: { name: string; extensions: string[] }[] }) {
-  const probe = (window as unknown as { __weftExportSaveTarget?: (fileName: string) => string | null | undefined }).__weftExportSaveTarget
+  const probe = (window as unknown as { __mExportSaveTarget?: (fileName: string) => string | null | undefined }).__mExportSaveTarget
   if (typeof probe === 'function') {
     const result = probe(options.defaultPath)
     if (result !== undefined) return result

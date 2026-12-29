@@ -1,0 +1,96 @@
+[package]
+name = "m"
+version = "0.2.0"
+description = "M — 写作、流程图与截图一体的桌面工具"
+authors = ["shuaicake"]
+license = "MIT"
+edition = "2021"
+
+[lib]
+name = "m_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png", "protocol-asset"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-global-shortcut = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico"] }
+notify = "9"
+arboard = { version = "3", features = ["image-data"] }
+xcap = "0.4"
+percent-encoding = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_Graphics_Gdi",
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Dxgi",
+  "Win32_Graphics_Direct3D",
+  "Win32_Graphics_Direct3D11",
+  "Win32_Graphics_Dxgi_Common",
+  "Win32_Devices_Display",
+  "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Threading",
+  "Win32_System_Registry",
+  "Win32_System_Console",
+  "Win32_System_IO",
+  "Win32_System_Memory",
+  "Win32_System_Ole",
+  "Win32_System_ProcessStatus",
+  "Win32_System_Variant",
+  "Win32_Storage_FileSystem",
+  "Win32_Security",
+  "Win32_Media_Audio",
+  "Win32_Media_Multimedia",
+  "Win32_Media_KernelStreaming",
+  "Foundation",
+  "Foundation_Collections",
+  "Foundation_Metadata",
+  "Graphics",
+  "Graphics_Imaging",
+  "Media",
+  "Media_Ocr",
+  "Storage",
+  "Storage_Streams",
+  "Globalization",
+  "UI",
+  "UI_Accessibility",
+] }
+webview2-com = "0.39"
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true
+
+# 开发构建：默认 dev profile 把依赖也按未优化编译，windows / image / xcap 这些
+# 巨型 crate 编一次要几十秒。只给依赖开优化、自己的代码保持全 debug 信息，
+# 编辑-编译循环会明显变快（依赖首次编完就进缓存，之后只重编 m 自己）。
+[profile.dev.package."*"]
+opt-level = 1
+debug = false
+
+[profile.dev]
+debug = 1
+incremental = true

@@ -264,11 +264,11 @@ ${hasToc ? `.sidebar {
 .doc-head__sub { margin: 0 0 0.7em; font-size: 1.02em; color: var(--ink-2); }
 .doc-head__meta { margin: 0; font-size: 12.5px; color: var(--ink-3); }
 /* 视频降级块：封面帧 + 名称 + 路径（无播放器环境下的降级呈现） */
-.markdown-body .weft-export-video { margin: 1.3em 0; text-align: center; }
-.markdown-body .weft-export-video img { display: block; max-width: 100%; margin: 0 auto; }
-.weft-export-video__cap { display: flex; flex-direction: column; align-items: center; gap: 3px; margin-top: 8px; }
-.weft-export-video__name { font-size: 0.92em; font-weight: 600; color: var(--ink-2); }
-.weft-export-video__path { font-size: 0.8em; color: var(--ink-3); word-break: break-all; }
+.markdown-body .m-export-video { margin: 1.3em 0; text-align: center; }
+.markdown-body .m-export-video img { display: block; max-width: 100%; margin: 0 auto; }
+.m-export-video__cap { display: flex; flex-direction: column; align-items: center; gap: 3px; margin-top: 8px; }
+.m-export-video__name { font-size: 0.92em; font-weight: 600; color: var(--ink-2); }
+.m-export-video__path { font-size: 0.8em; color: var(--ink-3); word-break: break-all; }
 /* 任务列表：li[data-task] 去掉圆点，用伪元素画复选框 */
 .markdown-body li[data-task] { list-style: none; }
 .markdown-body li[data-task]::before {
@@ -352,7 +352,7 @@ export const READER_SCRIPT = `(function () {
   var root = document.documentElement;
   // 初始主题由导出时按选项写进 data-theme（auto / light / dark）；
   // 用户点了主题按钮才记住自己的选择（localStorage），初始加载不无条件写它，避免覆盖导出选项
-  var KEY = 'weft-export-theme';
+  var KEY = 'm-export-theme';
   var ICON_MONITOR = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="4" width="19" height="12.5" rx="2"/><path d="M8.5 20.5h7M12 16.5v4"/></svg>';
   var ICON_SUN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
   var ICON_MOON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>';
@@ -381,7 +381,7 @@ export const READER_SCRIPT = `(function () {
   }
 
   // 侧栏目录折叠：记住状态（宽屏下收起目录换正文宽度）
-  var TOC_KEY = 'weft-export-toc-collapsed';
+  var TOC_KEY = 'm-export-toc-collapsed';
   var tocBtn = document.getElementById('toc-toggle');
   function setTocCollapsed(collapsed, persist) {
     if (collapsed) root.classList.add('is-toc-collapsed');

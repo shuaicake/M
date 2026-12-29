@@ -1,0 +1,242 @@
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  font-family: 'Segoe UI', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
+  color: #f4f5f7;
+  user-select: none;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  border: none;
+  background: none;
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: default;
+  opacity: 0.38;
+}
+
+/* PixPin 同款紧凑悬浮工具条：深色胶囊 #18181b */
+.scroll-dock {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 46px;
+  margin: 6px;
+  padding: 0 6px 0 4px;
+  border-radius: 14px;
+  background: #18181b;
+  box-shadow:
+    0 8px 24px rgba(0, 0, 0, 0.42),
+    0 2px 6px rgba(0, 0, 0, 0.28),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+  white-space: nowrap;
+}
+
+.scroll-dock__grip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 32px;
+  flex: none;
+  border-radius: 6px;
+  color: rgba(237, 239, 244, 0.34);
+  cursor: grab;
+}
+
+.scroll-dock__grip:hover {
+  color: rgba(237, 239, 244, 0.8);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.scroll-dock__grip:active {
+  cursor: grabbing;
+}
+
+.scroll-dock__grip svg {
+  width: 16px;
+  height: 16px;
+}
+
+.scroll-dock__size {
+  flex: none;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 5px 0 4px;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  color: rgba(244, 245, 247, 0.92);
+  white-space: nowrap;
+}
+
+.scroll-dock__icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 32px;
+  flex: none;
+  border-radius: 8px;
+  color: rgba(244, 245, 247, 0.92);
+  transition:
+    background 0.12s ease,
+    color 0.12s ease;
+}
+
+.scroll-dock__icon:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+}
+
+.scroll-dock__icon:active:not(:disabled) {
+  transform: scale(0.92);
+}
+
+.scroll-dock__icon.is-on {
+  color: #3388ff;
+  background: rgba(51, 136, 255, 0.16);
+}
+
+.scroll-dock__icon svg {
+  width: 19px;
+  height: 19px;
+}
+
+.scroll-dock__icon--move.is-y {
+  cursor: ns-resize;
+}
+
+.scroll-dock__icon--move.is-x {
+  cursor: ew-resize;
+}
+
+/* 纵向 / 横向 方向胶囊 */
+.scroll-dock__dir {
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 2px;
+  flex: none;
+  border-radius: 8px;
+  transition: background 0.12s ease;
+}
+
+.scroll-dock__dir:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.scroll-dock__dir-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 7px 0 12px;
+  border-radius: 999px;
+  background: #0b0b0d;
+  color: rgba(244, 245, 247, 0.96);
+  font-size: 12.5px;
+  line-height: 1;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+}
+
+.scroll-dock__dir-pill svg {
+  width: 13px;
+  height: 13px;
+}
+
+.scroll-dock__sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 4px;
+  background: rgba(255, 255, 255, 0.1);
+  flex: none;
+}
+
+/* 剪刀：点击展开裁剪菜单 */
+.scroll-dock__trim {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: none;
+}
+
+.scroll-dock__pop {
+  position: absolute;
+  left: 0;
+  top: 42px;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-width: 148px;
+  padding: 5px;
+  border-radius: 10px;
+  background: rgba(28, 28, 32, 0.98);
+  box-shadow:
+    0 10px 26px rgba(0, 0, 0, 0.45),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+.scroll-dock__pop button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  color: rgba(244, 245, 247, 0.92);
+  text-align: left;
+}
+
+.scroll-dock__pop button:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+}
+
+.scroll-dock__pop kbd {
+  font: inherit;
+  font-size: 11px;
+  color: rgba(244, 245, 247, 0.45);
+}
+
+/* 状态提示（匹配失败 / 已识别等）：工具条下方悬浮胶囊，窗口会临时拉高 */
+.scroll-dock__status {
+  position: absolute;
+  left: 10px;
+  top: 50px;
+  z-index: 15;
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  max-width: calc(100vw - 24px);
+  padding: 0 11px;
+  border-radius: 999px;
+  background: rgba(8, 8, 8, 0.92);
+  color: #f4f5f7;
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow:
+    0 6px 16px rgba(0, 0, 0, 0.35),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}

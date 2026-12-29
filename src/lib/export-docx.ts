@@ -253,7 +253,7 @@ class DocxBuilder {
       ]
     }
 
-    if (tag === 'FIGURE' || el.classList.contains('weft-figure')) {
+    if (tag === 'FIGURE' || el.classList.contains('m-figure')) {
       return this.figure(el)
     }
 
@@ -268,7 +268,7 @@ class DocxBuilder {
       ]
     }
 
-    if (el.classList.contains('weft-export-video')) {
+    if (el.classList.contains('m-export-video')) {
       return this.videoFigure(el)
     }
 
@@ -335,8 +335,8 @@ class DocxBuilder {
 
   private videoFigure(el: HTMLElement): Array<Paragraph | Table> {
     const out: Array<Paragraph | Table> = []
-    const name = el.querySelector('.weft-export-video__name')?.textContent?.trim() || '视频'
-    const path = el.querySelector('.weft-export-video__path')?.textContent?.trim() || ''
+    const name = el.querySelector('.m-export-video__name')?.textContent?.trim() || '视频'
+    const path = el.querySelector('.m-export-video__path')?.textContent?.trim() || ''
     const poster = el.querySelector('img')
     if (poster) out.push(...(this.imageParagraph(poster, true) ?? []))
     out.push(

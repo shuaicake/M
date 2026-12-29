@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import { bridge } from '../lib/bridge'
-import { useWeft } from '../store'
+import { useM } from '../store'
 import { clamp, mediaUrl } from '../lib/video-media'
 import { VIDEO_EXT } from '../lib/file-kinds'
 import { Icon } from './Icons'
@@ -181,10 +181,10 @@ export function EmbeddedVideoBase({
   const mountRef = useRef<HTMLDivElement | null>(null)
   if (!mountRef.current) {
     const el = document.createElement('div')
-    el.className = 'weft-embed-video-mount'
+    el.className = 'm-embed-video-mount'
     // 真正的 React 容器是 mount 里面这层：ProseMirror 只搬 mount（常驻），React 只管 content
     const inner = document.createElement('div')
-    inner.className = 'weft-embed-video-inner'
+    inner.className = 'm-embed-video-inner'
     el.appendChild(inner)
     mountRef.current = el
   }
@@ -209,7 +209,7 @@ export function EmbeddedVideoBase({
     }
     const scope = scopeRef?.current ?? null
     const find = () => {
-      const selector = `.weft-embed-video-host[data-video-index="${index}"]`
+      const selector = `.m-embed-video-host[data-video-index="${index}"]`
       return scope
         ? scope.querySelector<HTMLElement>(selector)
         : document.querySelector<HTMLElement>(selector)
@@ -318,7 +318,7 @@ export function EmbeddedVideoBase({
     const video = wrapperRef.current?.querySelector('video')
     if (!video) return
     const onPlay = () => {
-      document.querySelectorAll<HTMLVideoElement>('.weft-embed-video video').forEach((other) => {
+      document.querySelectorAll<HTMLVideoElement>('.m-embed-video video').forEach((other) => {
         if (other !== video && !other.paused) other.pause()
       })
     }
@@ -361,7 +361,7 @@ export function EmbeddedVideoBase({
     // 改了链接才校验；只改名字时即使原链接本身不合法也允许保存名字
     const problem = rawSrc !== src ? srcProblem(rawSrc) : null
     if (problem) {
-      useWeft.getState().showToast(problem)
+      useM.getState().showToast(problem)
       if (refocusVideo) {
         // 回车 / 点画面提交：留在编辑态，聚焦并全选链接框方便直接改
         srcInputRef.current?.focus({ preventScroll: true })
@@ -391,7 +391,7 @@ export function EmbeddedVideoBase({
       return
     }
     const next = event.relatedTarget
-    if (next instanceof Element && next.closest('.weft-embed-video__caption-line')) return
+    if (next instanceof Element && next.closest('.m-embed-video__caption-line')) return
     submitEdit(false)
   }
 
@@ -468,7 +468,7 @@ export function EmbeddedVideoBase({
   useEffect(() => {
     if (!editing) return
     const focusInput = () => {
-      const input = wrapperRef.current?.querySelector<HTMLInputElement>('.weft-embed-video__md-input.is-caption')
+      const input = wrapperRef.current?.querySelector<HTMLInputElement>('.m-embed-video__md-input.is-caption')
       if (!input) return false
       input.focus({ preventScroll: true })
       input.select()
@@ -507,7 +507,7 @@ export function EmbeddedVideoBase({
     // 点在本行非输入区域（括号 / 空白）上时不要抢走焦点，避免整行收起
     const onMouseDownCapture = (event: MouseEvent) => {
       const t = event.target
-      if (!(t instanceof Element) || !t.closest('.weft-embed-video__caption-line')) return
+      if (!(t instanceof Element) || !t.closest('.m-embed-video__caption-line')) return
       if (t instanceof HTMLElement && t.tagName !== 'INPUT') event.preventDefault()
     }
     window.addEventListener('keydown', onKey, true)
@@ -536,12 +536,12 @@ export function EmbeddedVideoBase({
       if (!t) return false
       if (
         t.closest(
-          '.vp__error-actions, .weft-embed-video__placeholder-actions, .weft-embed-video__tools, .vp__bar, .vp__top, .vp-pop, .weft-embed-video__md-line'
+          '.vp__error-actions, .m-embed-video__placeholder-actions, .m-embed-video__tools, .vp__bar, .vp__top, .vp-pop, .m-embed-video__md-line'
         )
       )
         return false
       // 在线直链加载失败时没有 .vp__frame，只有 .vp__error：点错误提示区同样进入行内编辑
-      return Boolean(t.closest('.vp__frame, .vp__error, .weft-embed-video__placeholder'))
+      return Boolean(t.closest('.vp__frame, .vp__error, .m-embed-video__placeholder'))
     }
     // 挂 document 的捕获阶段：不管中间有没有别的节点拦事件，都先到我们这里；
     // 只有落在本视频画面 / 缺文件占位上的点击才拦（其他视频、正文、按钮不受影响）
@@ -582,9 +582,9 @@ export function EmbeddedVideoBase({
     if (!absolute) return
     if (onOpenPlayer) {
       onOpenPlayer(absolute)
-      useWeft.getState().showToast('已在播放器标签页打开')
+      useM.getState().showToast('已在播放器标签页打开')
     } else {
-      void useWeft.getState().openFile(absolute)
+      void useM.getState().openFile(absolute)
     }
   }
 
@@ -599,7 +599,7 @@ export function EmbeddedVideoBase({
   const retry = () => setNonce((n) => n + 1)
 
   const copyLink = () => {
-    void bridge.clipboard.writeText(src.trim()).then(() => useWeft.getState().showToast('已复制视频链接'))
+    void bridge.clipboard.writeText(src.trim()).then(() => useM.getState().showToast('已复制视频链接'))
   }
 
   const openInBrowser = () => {
@@ -618,12 +618,12 @@ export function EmbeddedVideoBase({
   //   不经过 React 重挂；宽度由 JS 按内容同步设置 style.width，行高不变、不抖动、不弹窗
   const captionRow = editable && onVideoInfoChange ? (
     editing ? (
-      <div className="weft-embed-video__caption-line is-md-editing">
-        <span className="weft-embed-video__md-bang">!</span>
-        <span className="weft-embed-video__md-bracket">[</span>
+      <div className="m-embed-video__caption-line is-md-editing">
+        <span className="m-embed-video__md-bang">!</span>
+        <span className="m-embed-video__md-bracket">[</span>
         <input
           ref={captionInputRef}
-          className="weft-embed-video__md-input is-caption weft-embed-video__md-line"
+          className="m-embed-video__md-input is-caption m-embed-video__md-line"
           data-field="caption"
           value={draftCaption}
           placeholder="名字"
@@ -657,11 +657,11 @@ export function EmbeddedVideoBase({
             }
           }}
         />
-        <span className="weft-embed-video__md-bracket">]</span>
-        <span className="weft-embed-video__md-bracket">(</span>
+        <span className="m-embed-video__md-bracket">]</span>
+        <span className="m-embed-video__md-bracket">(</span>
         <input
           ref={srcInputRef}
-          className="weft-embed-video__md-input is-src weft-embed-video__md-line"
+          className="m-embed-video__md-input is-src m-embed-video__md-line"
           data-field="src"
           value={draftSrc}
           placeholder="相对路径、绝对路径或 https:// 链接"
@@ -691,12 +691,12 @@ export function EmbeddedVideoBase({
             }
           }}
         />
-        <span className="weft-embed-video__md-bracket">)</span>
+        <span className="m-embed-video__md-bracket">)</span>
       </div>
     ) : (
       <button
         type="button"
-        className={`weft-embed-video__caption-btn${captionText ? '' : ' is-empty'}`}
+        className={`m-embed-video__caption-btn${captionText ? '' : ' is-empty'}`}
         title={captionText ? `${captionText} · 点击编辑名字和链接` : '点击编辑名字和链接'}
         onClick={(event) => {
           event.preventDefault()
@@ -708,31 +708,31 @@ export function EmbeddedVideoBase({
       </button>
     )
   ) : captionText ? (
-    <div className="weft-embed-video__caption" title={captionText}>
+    <div className="m-embed-video__caption" title={captionText}>
       {captionText}
     </div>
   ) : null
 
   const content =
     phase === 'missing' ? (
-      <div className="weft-embed-video is-error" ref={wrapperRef} data-embedded-video={src}>
-        <div className={`weft-embed-video__placeholder${editable ? ' is-editable' : ''}`}>
-          <span className="weft-embed-video__placeholder-icon">
+      <div className="m-embed-video is-error" ref={wrapperRef} data-embedded-video={src}>
+        <div className={`m-embed-video__placeholder${editable ? ' is-editable' : ''}`}>
+          <span className="m-embed-video__placeholder-icon">
             <Icon name="film" size={24} />
           </span>
-          <div className="weft-embed-video__placeholder-title">视频无法显示</div>
-          <div className="weft-embed-video__placeholder-detail">{errorText}</div>
+          <div className="m-embed-video__placeholder-title">视频无法显示</div>
+          <div className="m-embed-video__placeholder-detail">{errorText}</div>
           {editable && onVideoInfoChange ? (
-            <div className="weft-embed-video__placeholder-hint">点击此处编辑名字 / 链接</div>
+            <div className="m-embed-video__placeholder-hint">点击此处编辑名字 / 链接</div>
           ) : null}
-          <div className="weft-embed-video__placeholder-actions">
-            <button type="button" className="weft-embed-video__btn is-primary" onClick={openInSystem}>
+          <div className="m-embed-video__placeholder-actions">
+            <button type="button" className="m-embed-video__btn is-primary" onClick={openInSystem}>
               用系统播放器打开
             </button>
-            <button type="button" className="weft-embed-video__btn" onClick={retry}>
+            <button type="button" className="m-embed-video__btn" onClick={retry}>
               重试
             </button>
-            <button type="button" className="weft-embed-video__btn" onClick={reveal}>
+            <button type="button" className="m-embed-video__btn" onClick={reveal}>
               打开所在位置
             </button>
           </div>
@@ -741,13 +741,13 @@ export function EmbeddedVideoBase({
       </div>
     ) : (
       <div
-        className={`weft-embed-video${mounted ? ' is-ready' : ''}${editable ? ' is-editable' : ''}${editing ? ' is-editing' : ''}`}
+        className={`m-embed-video${mounted ? ' is-ready' : ''}${editable ? ' is-editable' : ''}${editing ? ' is-editing' : ''}`}
         ref={wrapperRef}
         data-embedded-video={src}
       >
         {mounted ? (
           <div
-            className="weft-embed-video__frame"
+            className="m-embed-video__frame"
             style={aspect ? ({ ['--vp-ar' as string]: String(clamp(aspect, 0.35, 3.2)) } as CSSProperties) : undefined}
           >
             <VideoPlayer
@@ -762,14 +762,14 @@ export function EmbeddedVideoBase({
               onReveal={absolute ? reveal : undefined}
             />
             {absolute ? (
-              <div className="weft-embed-video__tools">
-                <button type="button" className="weft-embed-video__tool" title="在独立的播放器标签页中打开" onClick={openPlayer}>
+              <div className="m-embed-video__tools">
+                <button type="button" className="m-embed-video__tool" title="在独立的播放器标签页中打开" onClick={openPlayer}>
                   <Icon name="external" size={13} />
                   <span>在播放器中打开</span>
                 </button>
                 <button
                   type="button"
-                  className="weft-embed-video__tool is-icon"
+                  className="m-embed-video__tool is-icon"
                   title="打开所在位置"
                   aria-label="打开所在位置"
                   onClick={reveal}
@@ -778,14 +778,14 @@ export function EmbeddedVideoBase({
                 </button>
               </div>
             ) : isRemote ? (
-              <div className="weft-embed-video__tools">
-                <button type="button" className="weft-embed-video__tool" title="复制视频链接" onClick={copyLink}>
+              <div className="m-embed-video__tools">
+                <button type="button" className="m-embed-video__tool" title="复制视频链接" onClick={copyLink}>
                   <Icon name="copy" size={13} />
                   <span>复制链接</span>
                 </button>
                 <button
                   type="button"
-                  className="weft-embed-video__tool is-icon"
+                  className="m-embed-video__tool is-icon"
                   title="在浏览器中打开"
                   aria-label="在浏览器中打开"
                   onClick={openInBrowser}

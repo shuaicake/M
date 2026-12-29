@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useWeft } from '../store'
+import { useM } from '../store'
 import type { FileNode } from '../types'
 import { Icon } from './Icons'
 import { ContextMenu, type MenuItem } from './ContextMenu'
@@ -12,19 +12,19 @@ type DialogState =
   | null
 
 export function FileTree() {
-  const tree = useWeft((state) => state.tree)
-  const rootPath = useWeft((state) => state.rootPath)
-  const expanded = useWeft((state) => state.expanded)
-  const activePath = useWeft((state) => state.activePath)
-  const docs = useWeft((state) => state.docs)
-  const toggleExpanded = useWeft((state) => state.toggleExpanded)
-  const expandDirChildren = useWeft((state) => state.expandDirChildren)
-  const openFile = useWeft((state) => state.openFile)
-  const createNode = useWeft((state) => state.createNode)
-  const renameNode = useWeft((state) => state.renameNode)
-  const deleteNode = useWeft((state) => state.deleteNode)
-  const openFolder = useWeft((state) => state.openFolder)
-  const showToast = useWeft((state) => state.showToast)
+  const tree = useM((state) => state.tree)
+  const rootPath = useM((state) => state.rootPath)
+  const expanded = useM((state) => state.expanded)
+  const activePath = useM((state) => state.activePath)
+  const docs = useM((state) => state.docs)
+  const toggleExpanded = useM((state) => state.toggleExpanded)
+  const expandDirChildren = useM((state) => state.expandDirChildren)
+  const openFile = useM((state) => state.openFile)
+  const createNode = useM((state) => state.createNode)
+  const renameNode = useM((state) => state.renameNode)
+  const deleteNode = useM((state) => state.deleteNode)
+  const openFolder = useM((state) => state.openFolder)
+  const showToast = useM((state) => state.showToast)
 
   const [menu, setMenu] = useState<{ x: number; y: number; node: FileNode } | null>(null)
   const [dialog, setDialog] = useState<DialogState>(null)
@@ -32,7 +32,7 @@ export function FileTree() {
   const dirtyPaths = new Set(docs.filter((doc) => doc.dirty).map((doc) => doc.path))
 
   const buildMenu = (node: FileNode): MenuItem[] => {
-    const isVirtual = node.path.startsWith('weft://')
+    const isVirtual = node.path.startsWith('m://')
     if (node.type === 'dir') {
       return [
         { label: '新建文件', icon: 'file', onClick: () => setDialog({ mode: 'file', dir: node.path }) },
@@ -129,7 +129,7 @@ export function FileTree() {
           <button className="is-primary" onClick={() => void openFolder()}>
             打开文件夹
           </button>
-          <button onClick={() => void useWeft.getState().openFileDialog()}>打开文件</button>
+          <button onClick={() => void useM.getState().openFileDialog()}>打开文件</button>
         </div>
       </div>
     )

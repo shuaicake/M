@@ -7,12 +7,13 @@ release/
 *.log
 npm-debug.log*
 yarn-error.log*
+.workbuddy/
 
 # 系统垃圾
 .DS_Store
 Thumbs.db
 desktop.ini
 
-# 探针截图
-scripts/.shots/
-scripts/.diag-out/
+# Tauri 的 Rust 构建产物
+src-tauri/target/
+src-tauri/gen/

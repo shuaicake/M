@@ -35,8 +35,10 @@ export type Op =
       radius?: number
       /** 矩形 / 椭圆的填充色，null 表示只描边 */
       fill?: string | null
-      /** 箭头：终点、双向、起点 */
-      heads?: 'end' | 'both' | 'start'
+      /** 箭头两端：终点 / 双向 / 起点 / 都不带（纯直线） */
+      heads?: 'end' | 'both' | 'start' | 'none'
+      /** 弯曲量：曲线中点相对弦中点的垂直偏移（物理像素，正负表示两侧） */
+      bend?: number
       /** 高亮不透明度，0–1 */
       alpha?: number
       /** 高亮外形 */
@@ -45,11 +47,28 @@ export type Op =
       stroke?: boolean
     }
   | { kind: 'poly'; points: number[][]; color: string; width: number }
-  | { kind: 'watermark'; text: string; color: string; size: number }
+  | { kind: 'watermark'; text: string; color: string; size: number; alpha?: number }
   | { kind: 'pen'; points: number[][]; color: string; width: number; marker: boolean }
-  | { kind: 'text'; x: number; y: number; lines: string[]; color: string; size: number }
+  | {
+      kind: 'text'
+      x: number
+      y: number
+      /** 已按 maxWidth 自动换行后的行 */
+      lines: string[]
+      /** 用户输入的原始文本（含换行），再次编辑 / 改字号重新换行用 */
+      raw?: string
+      color: string
+      size: number
+      bold?: boolean
+      italic?: boolean
+      /** 描边宽度（物理像素），0/undefined = 不描边 */
+      strokeWidth?: number
+      strokeColor?: string
+      /** 文字背景：圆角矩形色块 */
+      bg?: { color: string; alpha: number; radius: number; padding: number } | null
+    }
   | { kind: 'step'; x: number; y: number; index: number; color: string; radius: number }
-  | { kind: 'pixel'; mode: 'mosaic' | 'blur'; x: number; y: number; w: number; h: number }
+  | { kind: 'pixel'; mode: 'mosaic' | 'blur'; x: number; y: number; w: number; h: number; /** 强度：马赛克颗粒 / 模糊半径（基准像素，默认 11 / 9） */ strength?: number }
   | { kind: 'spotlight'; x: number; y: number; w: number; h: number }
   | {
       kind: 'magnifier'
@@ -66,7 +85,145 @@ export type Op =
   /** 橡皮只挖掉这一块，不删整条标注 */
   | { kind: 'erase'; x: number; y: number; r: number }
 
-export const COLORS = ['#FF3B30', '#FF9500', '#FFD60A', '#34C759', '#0A84FF', '#BF5AF2', '#FFFFFF', '#111318']
+/** 常用色板（抄 PixPin）：红/黄/绿/蓝/黑/白，默认主色是红 */
+export const COLORS = [
+  '#D84A2F',
+  '#E3C363',
+  '#6AAC61',
+  '#5E91E6',
+  '#191919',
+  '#FFFFFF',
+]
+
+/** 文字标注统一字体（PixPin 默认微软雅黑；画布与输入框共用，保证编辑/成稿一致） */
+export const TEXT_FONT = '"Microsoft YaHei", "Segoe UI", system-ui, sans-serif'
+
+export function textFont(size: number, bold?: boolean, italic?: boolean) {
+  // 默认常规字重（400），只有点了 B 才用 700 —— 之前默认 600 会让没加粗的文字也发胖
+  return `${italic ? 'italic ' : ''}${bold ? 700 : 400} ${size}px ${TEXT_FONT}`
+}
+
+let measureCanvas: HTMLCanvasElement | null = null
+function measureCtx() {
+  if (!measureCanvas) measureCanvas = document.createElement('canvas')
+  const ctx = measureCanvas.getContext('2d')
+  if (ctx) ctx.textBaseline = 'top'
+  return ctx
+}
+
+/** 按最大宽度自动换行（英文优先在空格处断，中文逐字断） */
+export function wrapTextLines(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number
+): string[] {
+  const out: string[] = []
+  for (const raw of text.split(/\r?\n/)) {
+    if (!raw || ctx.measureText(raw).width <= maxWidth) {
+      out.push(raw)
+      continue
+    }
+    let line = ''
+    for (let i = 0; i < raw.length; i += 1) {
+      const ch = raw[i]
+      if (line && ctx.measureText(line + ch).width > maxWidth) {
+        const sp = line.lastIndexOf(' ')
+        if (sp > 0 && /[A-Za-z0-9]/.test(ch)) {
+          out.push(line.slice(0, sp))
+          line = line.slice(sp + 1) + ch
+        } else {
+          out.push(line)
+          line = ch
+        }
+      } else {
+        line += ch
+      }
+    }
+    out.push(line)
+  }
+  return out.length ? out : ['']
+}
+
+/** 量文字宽高并拼出文字标注 Op（自动换行） */
+export function buildTextOp(input: {
+  x: number
+  y: number
+  raw: string
+  color: string
+  size: number
+  bold?: boolean
+  italic?: boolean
+  strokeWidth?: number
+  strokeColor?: string
+  bg?: { color: string; alpha: number; radius: number; padding: number } | null
+  maxWidth: number
+}): Extract<Op, { kind: 'text' }> {
+  const ctx = measureCtx()
+  let lines = input.raw.split(/\r?\n/)
+  if (ctx) {
+    ctx.font = textFont(input.size, input.bold, input.italic)
+    lines = wrapTextLines(ctx, input.raw, Math.max(16, input.maxWidth))
+  }
+  return {
+    kind: 'text',
+    x: input.x,
+    y: input.y,
+    raw: input.raw,
+    lines,
+    color: input.color,
+    size: input.size,
+    bold: input.bold || undefined,
+    italic: input.italic || undefined,
+    strokeWidth: input.strokeWidth && input.strokeWidth > 0 ? input.strokeWidth : undefined,
+    strokeColor: input.strokeWidth && input.strokeWidth > 0 ? input.strokeColor : undefined,
+    bg: input.bg || null,
+  }
+}
+
+/** 量一条已排版文字标注的真实宽高（物理像素），点选/选中框用，避免中文按 0.62 估算偏小 */
+export function measureOpText(op: Extract<Op, { kind: 'text' }>) {
+  const ctx = measureCtx()
+  const fallbackW = Math.max(0, ...op.lines.map((line) => line.length)) * op.size * 0.62
+  const height = op.lines.length * op.size * 1.32
+  if (!ctx) return { width: fallbackW, height }
+  ctx.font = textFont(op.size, op.bold, op.italic)
+  let width = 0
+  for (const line of op.lines) width = Math.max(width, ctx.measureText(line).width)
+  return { width: width || fallbackW, height }
+}
+
+/** 量一段文字在给定字号下的宽（CSS px），给输入框定尺寸用 */
+export function measureTextWidth(
+  text: string,
+  size: number,
+  bold?: boolean,
+  italic?: boolean,
+  maxWidth = 99999
+) {
+  const ctx = measureCtx()
+  if (!ctx) return { width: Math.min(maxWidth, text.length * size * 0.6), lines: text.split(/\r?\n/) }
+  ctx.font = textFont(size, bold, italic)
+  const lines = wrapTextLines(ctx, text, Math.max(12, maxWidth))
+  let width = 0
+  for (const line of lines) width = Math.max(width, ctx.measureText(line).width)
+  return { width, lines }
+}
+
+/** 箭头/直线带弯曲时的二次贝塞尔控制点：曲线中点落在弦中点垂直偏移 bend 处 */
+export function arrowCtrl(x1: number, y1: number, x2: number, y2: number, bend = 0) {
+  const dx = x2 - x1
+  const dy = y2 - y1
+  const len = Math.hypot(dx, dy) || 1
+  const nx = -dy / len
+  const ny = dx / len
+  return { cx: (x1 + x2) / 2 + nx * bend * 2, cy: (y1 + y2) / 2 + ny * bend * 2 }
+}
+
+/** 曲线中点（t = 0.5） */
+export function arrowMid(x1: number, y1: number, x2: number, y2: number, bend = 0) {
+  const { cx, cy } = arrowCtrl(x1, y1, x2, y2, bend)
+  return { x: (x1 + 2 * cx + x2) / 4, y: (y1 + 2 * cy + y2) / 4 }
+}
 
 function stepInk(color: string) {
   const hex = color.replace('#', '')
@@ -84,12 +241,24 @@ function drawArrow(
   x2: number,
   y2: number,
   width: number,
-  heads: 'end' | 'both' | 'start'
+  heads: 'end' | 'both' | 'start' | 'none',
+  bend = 0
 ) {
-  const angle = Math.atan2(y2 - y1, x2 - x1)
+  const curved = Math.abs(bend) > 0.01
+  const ctrl = arrowCtrl(x1, y1, x2, y2, bend)
+  const angle = Math.atan2(y2 - ctrl.cy, x2 - ctrl.cx)
+  const startAngle = Math.atan2(ctrl.cy - y1, ctrl.cx - x1)
   const head = Math.max(16, width * 5.2)
   const wing = Math.PI / 8
   const neck = head * 0.72
+  if (!curved && heads === 'none') {
+    ctx.beginPath()
+    ctx.moveTo(x1, y1)
+    ctx.lineTo(x2, y2)
+    ctx.stroke()
+    ctx.setLineDash([])
+    return
+  }
   const paintHead = (x: number, y: number, dir: number) => {
     ctx.beginPath()
     ctx.moveTo(x, y)
@@ -108,36 +277,32 @@ function drawArrow(
     ey -= Math.sin(angle) * neck
   }
   if (heads === 'start' || heads === 'both') {
-    sx += Math.cos(angle) * neck
-    sy += Math.sin(angle) * neck
+    const dir = curved ? startAngle : angle
+    sx += Math.cos(dir) * neck
+    sy += Math.sin(dir) * neck
   }
   ctx.beginPath()
   ctx.moveTo(sx, sy)
-  ctx.lineTo(ex, ey)
+  if (curved) ctx.quadraticCurveTo(ctrl.cx, ctrl.cy, ex, ey)
+  else ctx.lineTo(ex, ey)
   ctx.stroke()
   ctx.setLineDash([])
-  if (heads === 'end' || heads === 'both') paintHead(x2, y2, angle)
-  if (heads === 'start' || heads === 'both') paintHead(x1, y1, angle + Math.PI)
+  if (heads === 'end' || heads === 'both') paintHead(x2, y2, curved ? angle : angle)
+  if (heads === 'start' || heads === 'both') paintHead(x1, y1, curved ? startAngle + Math.PI : angle + Math.PI)
 }
 
-/** 描边画在形状外侧，加粗只让边变宽，框内画面保持原样。 */
-function strokeOutside(
+/** 居中描边（和 PixPin 一样）：线宽以路径为中心往两边对称变粗/变细，不是只往外长 */
+function strokeCentered(
   ctx: CanvasRenderingContext2D,
   trace: () => void,
-  box: { x: number; y: number; w: number; h: number },
   width: number
 ) {
-  const stroke = Math.max(1, width)
   ctx.save()
   ctx.beginPath()
-  ctx.rect(box.x - stroke - 2, box.y - stroke - 2, box.w + stroke * 2 + 4, box.h + stroke * 2 + 4)
   trace()
-  ctx.clip('evenodd')
-  ctx.beginPath()
-  trace()
-  ctx.lineWidth = stroke * 2
-  ctx.lineJoin = 'miter'
-  ctx.miterLimit = 1.5
+  ctx.lineWidth = Math.max(1, width)
+  ctx.lineJoin = 'round'
+  ctx.lineCap = 'round'
   ctx.stroke()
   ctx.restore()
 }
@@ -172,8 +337,8 @@ function drawOp(ctx: CanvasRenderingContext2D, op: Op, base: HTMLCanvasElement, 
         ctx.fill()
         ctx.restore()
       }
-      // 描边只往外长，框里的内容不会被越画越厚的线吃掉，拐角也保持整齐
-      strokeOutside(ctx, trace, { x, y, w, h }, op.width)
+      // 居中描边：加粗/变细以边线为中心向内外对称变化
+      strokeCentered(ctx, trace, op.width)
     } else if (op.shape === 'ellipse') {
       const rx = Math.max(0.5, w / 2)
       const ry = Math.max(0.5, h / 2)
@@ -189,14 +354,26 @@ function drawOp(ctx: CanvasRenderingContext2D, op: Op, base: HTMLCanvasElement, 
         ctx.fill()
         ctx.restore()
       }
-      strokeOutside(ctx, trace, { x, y, w, h }, op.width)
+      strokeCentered(ctx, trace, op.width)
     } else if (op.shape === 'line') {
-      ctx.beginPath()
-      ctx.moveTo(op.x1, op.y1)
-      ctx.lineTo(op.x2, op.y2)
-      ctx.stroke()
+      // 直线也带两端箭头状态：heads 为空或 none 就是纯直线（bend 非 0 时画成曲线）
+      if (op.heads && op.heads !== 'none') {
+        drawArrow(ctx, op.x1, op.y1, op.x2, op.y2, op.width, op.heads, op.bend || 0)
+      } else if (Math.abs(op.bend || 0) > 0.01) {
+        const ctrl = arrowCtrl(op.x1, op.y1, op.x2, op.y2, op.bend)
+        ctx.beginPath()
+        ctx.moveTo(op.x1, op.y1)
+        ctx.quadraticCurveTo(ctrl.cx, ctrl.cy, op.x2, op.y2)
+        ctx.stroke()
+        ctx.setLineDash([])
+      } else {
+        ctx.beginPath()
+        ctx.moveTo(op.x1, op.y1)
+        ctx.lineTo(op.x2, op.y2)
+        ctx.stroke()
+      }
     } else {
-      drawArrow(ctx, op.x1, op.y1, op.x2, op.y2, op.width, op.heads || 'end')
+      drawArrow(ctx, op.x1, op.y1, op.x2, op.y2, op.width, op.heads || 'end', op.bend || 0)
     }
   } else if (op.kind === 'poly') {
     if (op.points.length >= 2) {
@@ -212,7 +389,7 @@ function drawOp(ctx: CanvasRenderingContext2D, op: Op, base: HTMLCanvasElement, 
     }
   } else if (op.kind === 'watermark') {
     ctx.save()
-    ctx.globalAlpha = 0.28
+    ctx.globalAlpha = Math.max(0.05, Math.min(0.9, op.alpha ?? 0.28))
     ctx.fillStyle = op.color
     ctx.font = `700 ${op.size}px "Segoe UI", "Microsoft YaHei", system-ui, sans-serif`
     ctx.translate(base.width / 2, base.height / 2)
@@ -236,15 +413,34 @@ function drawOp(ctx: CanvasRenderingContext2D, op: Op, base: HTMLCanvasElement, 
     })
     ctx.stroke()
   } else if (op.kind === 'text') {
-    ctx.font = `600 ${op.size}px "Segoe UI", "Microsoft YaHei", system-ui, sans-serif`
+    ctx.font = textFont(op.size, op.bold, op.italic)
     ctx.textBaseline = 'top'
     ctx.lineJoin = 'round'
-    ctx.lineWidth = Math.max(3, op.size * 0.16)
-    ctx.strokeStyle = 'rgba(0, 0, 0, 0.72)'
-    ctx.fillStyle = op.color
+    const lineHeight = op.size * 1.32
+    // 背景：圆角矩形色块托在整段文字后面（PixPin 的背景功能）
+    if (op.bg && op.bg.alpha > 0) {
+      let maxW = 0
+      for (const line of op.lines) maxW = Math.max(maxW, ctx.measureText(line).width)
+      const pad = Math.max(0, op.bg.padding)
+      const boxW = maxW + pad * 2
+      const boxH = op.lines.length * lineHeight + pad * 0.9
+      ctx.save()
+      ctx.globalAlpha = Math.max(0, Math.min(1, op.bg.alpha))
+      ctx.fillStyle = op.bg.color
+      ctx.beginPath()
+      ctx.roundRect(op.x - pad, op.y - pad * 0.4, boxW, boxH, Math.min(op.bg.radius, boxW / 2, boxH / 2))
+      ctx.fill()
+      ctx.restore()
+    }
+    const sw = op.strokeWidth ?? 0
     op.lines.forEach((line, index) => {
-      const y = op.y + index * op.size * 1.32
-      ctx.strokeText(line, op.x, y)
+      const y = op.y + index * lineHeight
+      if (sw > 0) {
+        ctx.lineWidth = sw
+        ctx.strokeStyle = op.strokeColor || 'rgba(0, 0, 0, 0.72)'
+        ctx.strokeText(line, op.x, y)
+      }
+      ctx.fillStyle = op.color
       ctx.fillText(line, op.x, y)
     })
   } else if (op.kind === 'step') {
@@ -266,15 +462,17 @@ function drawOp(ctx: CanvasRenderingContext2D, op: Op, base: HTMLCanvasElement, 
     const height = Math.max(2, op.h)
     const x = Math.max(0, op.x)
     const y = Math.max(0, op.y)
+    // 强度（基准像素）：马赛克=颗粒块大小，模糊=半径；没传时用原来的默认值
+    const strength = Math.max(2, op.strength ?? (op.mode === 'blur' ? 9 : 11))
     ctx.beginPath()
     ctx.rect(x, y, width, height)
     ctx.clip()
     if (op.mode === 'blur') {
-      ctx.filter = `blur(${Math.max(3, Math.round(9 * scale))}px)`
+      ctx.filter = `blur(${Math.max(2, Math.round(strength * scale))}px)`
       ctx.drawImage(base, 0, 0)
       ctx.filter = 'none'
     } else {
-      const block = Math.max(4, Math.round(11 * scale))
+      const block = Math.max(2, Math.round(strength * scale))
       const small = document.createElement('canvas')
       small.width = Math.max(1, Math.round(width / block))
       small.height = Math.max(1, Math.round(height / block))
@@ -378,9 +576,9 @@ function drawOp(ctx: CanvasRenderingContext2D, op: Op, base: HTMLCanvasElement, 
   ctx.restore()
 }
 
-function traceHighlight(ctx: CanvasRenderingContext2D, op: Extract<Op, { kind: 'shape' }>) {
-  const x = Math.min(op.x1, op.x2)
-  const y = Math.min(op.y1, op.y2)
+function traceHighlight(ctx: CanvasRenderingContext2D, op: Extract<Op, { kind: 'shape' }>, ox = 0, oy = 0) {
+  const x = Math.min(op.x1, op.x2) + ox
+  const y = Math.min(op.y1, op.y2) + oy
   const w = Math.abs(op.x2 - op.x1)
   const h = Math.abs(op.y2 - op.y1)
   if (op.form === 'ellipse') {
@@ -395,7 +593,9 @@ let highlightShot: HTMLCanvasElement | null = null
 /** 先记下底图和全部标注，再把圈外一起压暗，圈内保持原亮度。 */
 function paintHighlightMask(
   ctx: CanvasRenderingContext2D,
-  highlights: Extract<Op, { kind: 'shape' }>[]
+  highlights: Extract<Op, { kind: 'shape' }>[],
+  ox = 0,
+  oy = 0
 ) {
   if (!highlights.length) return
   const width = ctx.canvas.width
@@ -416,7 +616,7 @@ function paintHighlightMask(
   for (const op of highlights) {
     ctx.save()
     ctx.beginPath()
-    traceHighlight(ctx, op)
+    traceHighlight(ctx, op, ox, oy)
     ctx.clip()
     ctx.drawImage(highlightShot, 0, 0)
     ctx.restore()
@@ -424,12 +624,17 @@ function paintHighlightMask(
   ctx.restore()
 }
 
-function paintHighlightStrokes(ctx: CanvasRenderingContext2D, highlights: Extract<Op, { kind: 'shape' }>[]) {
+function paintHighlightStrokes(
+  ctx: CanvasRenderingContext2D,
+  highlights: Extract<Op, { kind: 'shape' }>[],
+  ox = 0,
+  oy = 0
+) {
   for (const op of highlights) {
     if (!op.stroke) continue
     ctx.save()
     ctx.beginPath()
-    traceHighlight(ctx, op)
+    traceHighlight(ctx, op, ox, oy)
     ctx.strokeStyle = op.color
     ctx.lineWidth = Math.max(1, op.width)
     ctx.setLineDash([])
@@ -440,12 +645,20 @@ function paintHighlightStrokes(ctx: CanvasRenderingContext2D, highlights: Extrac
 
 let inkLayer: HTMLCanvasElement | null = null
 
+/**
+ * 把标注画到 ctx 上。
+ * ox / oy：标注坐标系原点在 ctx 画布里的偏移（Overlay 里画布铺满整屏，
+ * 标注坐标是相对选区左上角的 —— 选区移动后有些标注相对坐标为负，必须平移
+ * 到整屏坐标再进临时层，否则「选区上/左外侧」的标注会被临时层边界裁掉）。
+ */
 export function renderOps(
   ctx: CanvasRenderingContext2D,
   ops: Op[],
   draft: Op | null,
   base: HTMLCanvasElement,
-  scale: number
+  scale: number,
+  ox = 0,
+  oy = 0
 ) {
   const marks = draft ? [...ops, draft] : ops
   const highlights = marks.filter(
@@ -461,6 +674,8 @@ export function renderOps(
   const ink = inkLayer.getContext('2d')
   if (!ink) return
   ink.clearRect(0, 0, width, height)
+  ink.save()
+  ink.translate(ox, oy)
   for (const op of marks) {
     if (op.kind === 'erase') {
       ink.save()
@@ -474,7 +689,8 @@ export function renderOps(
     if (op.kind === 'shape' && op.shape === 'highlight') continue
     drawOp(ink, op, base, scale)
   }
+  ink.restore()
   ctx.drawImage(inkLayer, 0, 0)
-  if (highlights.length) paintHighlightMask(ctx, highlights)
-  paintHighlightStrokes(ctx, highlights)
+  if (highlights.length) paintHighlightMask(ctx, highlights, ox, oy)
+  paintHighlightStrokes(ctx, highlights, ox, oy)
 }

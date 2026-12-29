@@ -221,7 +221,7 @@ const languageSlot = new Compartment()
 
 const searchMatchMark = Decoration.mark({ class: 'cm-searchMatch' })
 
-interface WeftSearchSpec {
+interface MSearchSpec {
   query: string
   replace: string
   caseSensitive: boolean
@@ -232,7 +232,7 @@ interface WeftSearchSpec {
   inSelection: boolean
 }
 
-const emptySearch: WeftSearchSpec = {
+const emptySearch: MSearchSpec = {
   query: '',
   replace: '',
   caseSensitive: false,
@@ -242,14 +242,14 @@ const emptySearch: WeftSearchSpec = {
   inSelection: false,
 }
 
-export const setWeftSearch = StateEffect.define<Partial<WeftSearchSpec>>()
+export const setMSearch = StateEffect.define<Partial<MSearchSpec>>()
 
-export const weftSearchField = StateField.define<WeftSearchSpec>({
+export const mSearchField = StateField.define<MSearchSpec>({
   create: () => emptySearch,
   update(value, tr) {
     let next = value
     for (const effect of tr.effects) {
-      if (effect.is(setWeftSearch)) next = { ...next, ...effect.value }
+      if (effect.is(setMSearch)) next = { ...next, ...effect.value }
     }
     if (next.scope) {
       // 替换会改文档：范围必须跟着映射，否则「在选区内」会越用越偏
@@ -265,7 +265,7 @@ export const weftSearchField = StateField.define<WeftSearchSpec>({
   },
 })
 
-function buildSearchRegex(spec: WeftSearchSpec): RegExp | null {
+function buildSearchRegex(spec: MSearchSpec): RegExp | null {
   if (!spec.query) return null
   try {
     const source = spec.regexp ? spec.query : spec.query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -275,7 +275,7 @@ function buildSearchRegex(spec: WeftSearchSpec): RegExp | null {
   }
 }
 
-interface WeftSearchMatch {
+interface MSearchMatch {
   from: number
   to: number
   captures: string[]
@@ -284,16 +284,16 @@ interface WeftSearchMatch {
 /** 范围内的匹配；inSelection 且有 scope 时只找选区内 */
 export function collectSearchMatches(
   state: EditorState,
-  spec: WeftSearchSpec,
+  spec: MSearchSpec,
   limit = 9999
-): WeftSearchMatch[] {
+): MSearchMatch[] {
   const re = buildSearchRegex(spec)
   if (!re) return []
   const start = spec.inSelection && spec.scope ? Math.max(0, spec.scope.from) : 0
   const end = spec.inSelection && spec.scope ? Math.min(spec.scope.to, state.doc.length) : state.doc.length
   if (end <= start) return []
   const text = state.sliceDoc(start, end)
-  const out: WeftSearchMatch[] = []
+  const out: MSearchMatch[] = []
   re.lastIndex = 0
   let match: RegExpExecArray | null
   while ((match = re.exec(text)) && out.length < limit) {
@@ -322,7 +322,7 @@ export function applyReplacement(template: string, captures: string[]): string {
 }
 
 function buildSearchDecorations(view: EditorView): DecorationSet {
-  const spec = view.state.field(weftSearchField, false)
+  const spec = view.state.field(mSearchField, false)
   if (!spec || !spec.query) return Decoration.none
   const re = buildSearchRegex(spec)
   if (!re) return Decoration.none
@@ -353,15 +353,15 @@ function buildSearchDecorations(view: EditorView): DecorationSet {
   return builder.finish()
 }
 
-const weftSearchHighlight = ViewPlugin.fromClass(
+const mSearchHighlight = ViewPlugin.fromClass(
   class {
     decorations: DecorationSet
     constructor(view: EditorView) {
       this.decorations = buildSearchDecorations(view)
     }
     update(update: ViewUpdate) {
-      const a = update.startState.field(weftSearchField, false)
-      const b = update.state.field(weftSearchField, false)
+      const a = update.startState.field(mSearchField, false)
+      const b = update.state.field(mSearchField, false)
       const changed =
         a?.query !== b?.query ||
         a?.caseSensitive !== b?.caseSensitive ||
@@ -411,9 +411,9 @@ export function codeFileExtensions(): Extension[] {
     closeBrackets(),
     history(),
     autocompletion({ activateOnTyping: true, icons: false }),
-    // 查找 / 替换状态（含「在选区内」范围）由 weftSearchField 管理，高亮由自绘插件画
-    weftSearchField,
-    weftSearchHighlight,
+    // 查找 / 替换状态（含「在选区内」范围）由 mSearchField 管理，高亮由自绘插件画
+    mSearchField,
+    mSearchHighlight,
     syntaxHighlighting(codeHighlight, { fallback: false }),
     EditorState.tabSize.of(2),
     indentUnit.of('  '),

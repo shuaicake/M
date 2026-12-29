@@ -1,13 +1,13 @@
 import { useEffect } from 'react'
 import { getActiveEditorLayer, updateOutlineScrollActive } from '../lib/outline-scroll'
-import { useWeft } from '../store'
+import { useM } from '../store'
 
 /** 监听正文滚动，同步大纲当前节 */
 export function OutlineScrollSpy() {
-  const activePath = useWeft((state) => state.activePath)
-  const headings = useWeft((state) => state.headings)
-  const activePane = useWeft((state) => state.activePane)
-  const setActiveHeadingId = useWeft((state) => state.setActiveHeadingId)
+  const activePath = useM((state) => state.activePath)
+  const headings = useM((state) => state.headings)
+  const activePane = useM((state) => state.activePane)
+  const setActiveHeadingId = useM((state) => state.setActiveHeadingId)
 
   useEffect(() => {
     if (!activePath) {

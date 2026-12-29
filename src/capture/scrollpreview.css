@@ -1,0 +1,53 @@
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  pointer-events: none;
+  user-select: none;
+  font-family: 'Segoe UI', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
+}
+
+.scp-root {
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+/* 预览框 = 裁剪后的长图；裁剪掉的部分靠 overflow 裁掉，无卡片底、无圆角、无内边距 */
+.scp-shot {
+  position: relative;
+  overflow: hidden;
+  background: #0b0b0d;
+}
+
+.scp-img {
+  display: block;
+  pointer-events: none;
+  user-select: none;
+}
+
+/* 预览框：蓝框 = 整张长图，绿框 = 当前视口；框压在图上，边界重合时后画的绿框盖住蓝框 */
+.scp-frame {
+  position: absolute;
+  pointer-events: none;
+  box-sizing: border-box;
+}
+
+.scp-frame.is-whole {
+  inset: 0;
+  border: 4px solid #3388ff;
+}
+
+.scp-frame.is-view {
+  border: 4px solid #95ec69;
+}

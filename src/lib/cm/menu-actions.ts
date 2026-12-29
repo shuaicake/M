@@ -9,7 +9,7 @@ import {
   performEditorPasteMarkdown,
 } from '../editor-clipboard'
 import { DIAGRAM_PRESETS } from '../diagrams'
-import { useWeft } from '../../store'
+import { useM } from '../../store'
 
 function stripLeadingMarker(line: string): string {
   return line
@@ -106,7 +106,7 @@ export function runCmMenuAction(
   docPath: string,
   options?: CmMenuOptions
 ) {
-  const toast = useWeft.getState().showToast
+  const toast = useM.getState().showToast
   void docPath
 
   if (action === 'cut') {

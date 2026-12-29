@@ -1,16 +1,16 @@
 import { Fragment, useEffect, useState } from 'react'
-import { useWeft } from '../store'
-import { Icon, WeftMark } from './Icons'
+import { useM } from '../store'
+import { Icon, MMark } from './Icons'
 import { bridge } from '../lib/bridge'
 
 export function TitleBar() {
-  const docs = useWeft((state) => state.docs)
-  const activePath = useWeft((state) => state.activePath)
-  const rootPath = useWeft((state) => state.rootPath)
-  const openFolder = useWeft((state) => state.openFolder)
-  const revealInTree = useWeft((state) => state.revealInTree)
-  const focusMode = useWeft((state) => state.settings.focusMode)
-  const setFocusMode = useWeft((state) => state.setFocusMode)
+  const docs = useM((state) => state.docs)
+  const activePath = useM((state) => state.activePath)
+  const rootPath = useM((state) => state.rootPath)
+  const openFolder = useM((state) => state.openFolder)
+  const revealInTree = useM((state) => state.revealInTree)
+  const focusMode = useM((state) => state.settings.focusMode)
+  const setFocusMode = useM((state) => state.setFocusMode)
   const [maximized, setMaximized] = useState(false)
 
   const active = docs.find((doc) => doc.path === activePath)
@@ -23,7 +23,7 @@ export function TitleBar() {
 
   const folderName = rootPath ? rootPath.split(/[\\/]/).filter(Boolean).pop() : '未选择工作区'
 
-  const docPath = active && !active.path.startsWith('weft://') ? active.path : null
+  const docPath = active && !active.path.startsWith('m://') ? active.path : null
 
   const relativeParts =
     active && rootPath && docPath && docPath.startsWith(rootPath)
@@ -44,7 +44,7 @@ export function TitleBar() {
       }}
     >
       <div className="titlebar__brand">
-        <WeftMark size={23} />
+        <MMark size={23} />
       </div>
       <div className="titlebar__divider" />
       <div className="titlebar__doc">

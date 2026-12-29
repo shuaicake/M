@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { paneIdsOf, useWeft } from '../store'
+import { paneIdsOf, useM } from '../store'
 import { actionAccel } from '../lib/keymap'
 import type { PaneId, PaneSide } from '../types'
 import { Icon } from './Icons'
@@ -136,7 +136,7 @@ function dropTargetAt(event: PointerEvent, drag: DragState): DropTarget | null {
   const dy = (event.clientY - (body.top + body.height / 2)) / body.height
   const center = Math.abs(dx) < 0.28 && Math.abs(dy) < 0.28
   const side: Side = Math.abs(dx) >= Math.abs(dy) ? (dx >= 0 ? 'right' : 'left') : (dy >= 0 ? 'down' : 'up')
-  const canSplit = paneIdsOf(useWeft.getState().layout).length < MAX_PANES
+  const canSplit = paneIdsOf(useM.getState().layout).length < MAX_PANES
 
   if (pane === drag.pane) {
     return canSplit && !center && splitAllowed(pane, side) ? { kind: 'split', pane, side } : null
@@ -167,11 +167,11 @@ function MenuItem({
 
 /** 每个窗格自己的标签栏：拖拽可排序、跨窗格移动，拖到窗格边缘可分屏（最多 4 格） */
 export function PaneTabs({ pane, onClosePane }: { pane: PaneId; onClosePane?: () => void }) {
-  const docs = useWeft((state) => state.docs)
-  const activePath = useWeft((state) => state.activePath)
-  const activateDoc = useWeft((state) => state.activateDoc)
-  const closeDoc = useWeft((state) => state.closeDoc)
-  const paneCount = useWeft((state) => paneIdsOf(state.layout).length)
+  const docs = useM((state) => state.docs)
+  const activePath = useM((state) => state.activePath)
+  const activateDoc = useM((state) => state.activateDoc)
+  const closeDoc = useM((state) => state.closeDoc)
+  const paneCount = useM((state) => paneIdsOf(state.layout).length)
   const groupDocs = docs.filter((doc) => doc.group === pane)
 
   const [drag, setDrag] = useState<DragState | null>(null)
@@ -180,7 +180,7 @@ export function PaneTabs({ pane, onClosePane }: { pane: PaneId; onClosePane?: ()
   const [menuPos, setMenuPos] = useState<{ left: number; top: number } | null>(null)
   const dragRef = useRef<DragState | null>(null)
   const suppressClick = useRef(false)
-  const closeAccel = useWeft((state) => actionAccel(state.settings, 'closeTab'))
+  const closeAccel = useM((state) => actionAccel(state.settings, 'closeTab'))
 
   useEffect(() => {
     const onMove = (event: PointerEvent) => {
@@ -211,7 +211,7 @@ export function PaneTabs({ pane, onClosePane }: { pane: PaneId; onClosePane?: ()
           suppressClick.current = false
         }, 0)
         const target = dropTargetAt(event, current)
-        const state = useWeft.getState()
+        const state = useM.getState()
         if (target?.kind === 'reorder') {
           state.reorderDocInGroup(current.path, target.slot)
         } else if (target?.kind === 'move') {
@@ -276,7 +276,7 @@ export function PaneTabs({ pane, onClosePane }: { pane: PaneId; onClosePane?: ()
   const otherDocs = menu ? menuDocs.filter((doc) => doc.path !== menu.path) : []
   const closeThese = (list: Array<{ path: string }>) => {
     setMenu(null)
-    void useWeft.getState().closeDocs(list.map((doc) => doc.path))
+    void useM.getState().closeDocs(list.map((doc) => doc.path))
   }
 
   const preview = (() => {
@@ -359,7 +359,7 @@ export function PaneTabs({ pane, onClosePane }: { pane: PaneId; onClosePane?: ()
             onClick={(event) => {
               if (suppressClick.current) return
               if (event.altKey) {
-                const state = useWeft.getState()
+                const state = useM.getState()
                 const ids = paneIdsOf(state.layout)
                 if (ids.length > 1) {
                   const index = ids.indexOf(doc.group)
@@ -370,7 +370,7 @@ export function PaneTabs({ pane, onClosePane }: { pane: PaneId; onClosePane?: ()
               activateDoc(doc.path)
               // 侧栏开着：切回「文件」并展开定位（带滚动高亮）
               // 侧栏收起：不弹开侧栏，但同样把树展开到该文件，重新打开侧栏时不会停在旧层级
-              const state = useWeft.getState()
+              const state = useM.getState()
               if (state.sidebarOpen) void state.revealInTree(doc.path)
               else void state.syncTreeToPath(doc.path)
             }}
@@ -447,14 +447,14 @@ export function PaneTabs({ pane, onClosePane }: { pane: PaneId; onClosePane?: ()
             label="在右侧分屏"
             onClick={() => {
               setMenu(null)
-              void useWeft.getState().openInSplit(menu.path, 'right')
+              void useM.getState().openInSplit(menu.path, 'right')
             }}
           />
           <MenuItem
             label="在下方分屏"
             onClick={() => {
               setMenu(null)
-              void useWeft.getState().openInSplit(menu.path, 'down')
+              void useM.getState().openInSplit(menu.path, 'down')
             }}
           />
           <MenuItem
@@ -462,7 +462,7 @@ export function PaneTabs({ pane, onClosePane }: { pane: PaneId; onClosePane?: ()
             disabled={paneCount >= MAX_PANES}
             onClick={() => {
               setMenu(null)
-              void useWeft.getState().openInSplit(menu.path, 'left')
+              void useM.getState().openInSplit(menu.path, 'left')
             }}
           />
           <MenuItem
@@ -470,7 +470,7 @@ export function PaneTabs({ pane, onClosePane }: { pane: PaneId; onClosePane?: ()
             disabled={paneCount >= MAX_PANES}
             onClick={() => {
               setMenu(null)
-              void useWeft.getState().openInSplit(menu.path, 'up')
+              void useM.getState().openInSplit(menu.path, 'up')
             }}
           />
           <div className="pane-menu__sep" />
@@ -479,7 +479,7 @@ export function PaneTabs({ pane, onClosePane }: { pane: PaneId; onClosePane?: ()
             hint={closeAccel}
             onClick={() => {
               setMenu(null)
-              void useWeft.getState().closeDoc(menu.path)
+              void useM.getState().closeDoc(menu.path)
             }}
           />
           {/* 目标数量为 0 时置灰而不是隐藏：VS Code / Chrome 是隐藏的，
@@ -498,7 +498,7 @@ export function PaneTabs({ pane, onClosePane }: { pane: PaneId; onClosePane?: ()
             disabled={paneCount < 2}
             onClick={() => {
               setMenu(null)
-              useWeft.getState().closePane(menu.pane)
+              useM.getState().closePane(menu.pane)
             }}
           />
         </div>

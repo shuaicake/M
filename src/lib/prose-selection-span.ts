@@ -3,13 +3,13 @@ import type { EditorView } from '@milkdown/kit/prose/view'
 import { syncCodeBlocksInSelection } from './editor-copy'
 import { isEditorPointerSelecting } from './selection-guard'
 
-const weftSelectionSpanKey = new PluginKey('weft-selection-span')
+const mSelectionSpanKey = new PluginKey('m-selection-span')
 
 /** 文本选区若擦过 code_block 边界，整段代码块一并纳入（跨段落拖选更顺滑） */
 
-export function createWeftSelectionSpanPlugin(resolveHost?: () => HTMLElement | null) {
+export function createMSelectionSpanPlugin(resolveHost?: () => HTMLElement | null) {
   return new Plugin({
-    key: weftSelectionSpanKey,
+    key: mSelectionSpanKey,
     /** 不再强行把选区扩到整段代码块，便于块内只高亮真实擦过的那一段（复制仍由 expandRange 处理） */
     view() {
       return {

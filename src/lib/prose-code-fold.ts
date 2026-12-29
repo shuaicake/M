@@ -2,8 +2,8 @@ import { Plugin, PluginKey } from '@milkdown/kit/prose/state'
 import { Decoration, DecorationSet } from '@milkdown/kit/prose/view'
 import type { Node as ProseNode } from '@milkdown/kit/prose/model'
 
-export const codeFoldKey = new PluginKey<number[]>('weft-code-fold')
-const FOLD_STORE_KEY = 'weft:folded-code'
+export const codeFoldKey = new PluginKey<number[]>('m-code-fold')
+const FOLD_STORE_KEY = 'm:folded-code'
 
 interface CodeRef {
   pos: number
@@ -92,7 +92,7 @@ export function createCodeFoldPlugin(path: string) {
         for (const pos of collapsed) {
           const node = state.doc.nodeAt(pos)
           if (!node || node.type.name !== 'code_block') continue
-          decos.push(Decoration.node(pos, pos + node.nodeSize, { class: 'weft-code-collapsed' }))
+          decos.push(Decoration.node(pos, pos + node.nodeSize, { class: 'm-code-collapsed' }))
         }
         return DecorationSet.create(state.doc, decos)
       },

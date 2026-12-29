@@ -8,7 +8,7 @@
  */
 import type { EditorState as ProseEditorState } from '@milkdown/kit/prose/state'
 import { TableMap } from '@milkdown/kit/prose/tables'
-import { useWeft } from '../store'
+import { useM } from '../store'
 
 export interface SelectStep {
   from: number
@@ -68,5 +68,5 @@ export function hintSelectAllNext() {
   if (selectAllHintShown) return
   selectAllHintShown = true
   const mod = /mac/i.test(navigator.platform) ? '⌘' : 'Ctrl'
-  useWeft.getState().showToast(`连续按下 ${mod} + A 以选中全文`)
+  useM.getState().showToast(`连续按下 ${mod} + A 以选中全文`)
 }

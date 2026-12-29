@@ -69,9 +69,9 @@ interface VideoPlayerProps {
   onAspect?: (aspect: number) => void
 }
 
-const VOLUME_STORE_KEY = 'weft.video.volume'
-const MUTE_STORE_KEY = 'weft.video.muted'
-const RATE_STORE_KEY = 'weft.video.rate'
+const VOLUME_STORE_KEY = 'm.video.volume'
+const MUTE_STORE_KEY = 'm.video.muted'
+const RATE_STORE_KEY = 'm.video.rate'
 const SEEK_STEP = 5
 const SEEK_BIG_STEP = 15
 
@@ -295,7 +295,7 @@ export function VideoPlayer({
 
   // 文件大小（设置菜单显示）
   useEffect(() => {
-    if (!path || !window.weft?.fs?.videoInfo) return
+    if (!path || !window.m?.fs?.videoInfo) return
     let cancelled = false
     void bridge.fs
       .videoInfo(path)

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
-import { useWeft } from '../store'
+import { useM } from '../store'
 import { bridge } from '../lib/bridge'
 import { jumpToHit, plainText } from '../lib/jump'
 import type { SearchFileResult } from '../types'
@@ -14,9 +14,9 @@ interface FlatHit {
 }
 
 export function SearchPanel() {
-  const rootPath = useWeft((state) => state.rootPath)
-  const openFile = useWeft((state) => state.openFile)
-  const openFind = useWeft((state) => state.openFind)
+  const rootPath = useM((state) => state.rootPath)
+  const openFile = useM((state) => state.openFile)
+  const openFind = useM((state) => state.openFind)
 
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<SearchFileResult[] | null>(null)
@@ -56,8 +56,8 @@ export function SearchPanel() {
         .then(setResults)
         .finally(() => setBusy(false))
     }
-    window.addEventListener('weft:refresh-search', onRefresh)
-    return () => window.removeEventListener('weft:refresh-search', onRefresh)
+    window.addEventListener('m:refresh-search', onRefresh)
+    return () => window.removeEventListener('m:refresh-search', onRefresh)
   }, [keyword, rootPath])
 
   const flat = useMemo<FlatHit[]>(

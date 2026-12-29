@@ -202,12 +202,12 @@ sequenceDiagram
 
 export const DEMO_TREE = {
   name: '演示工作区',
-  path: 'weft://demo',
+  path: 'm://demo',
   type: 'dir' as const,
   children: [
     {
       name: '欢迎使用.md',
-      path: 'weft://demo/欢迎使用.md',
+      path: 'm://demo/欢迎使用.md',
       type: 'file' as const,
       ext: '.md',
       openable: true,
@@ -215,12 +215,12 @@ export const DEMO_TREE = {
     },
     {
       name: '写作',
-      path: 'weft://demo/写作',
+      path: 'm://demo/写作',
       type: 'dir' as const,
       children: [
         {
           name: '长文的结构.md',
-          path: 'weft://demo/写作/长文的结构.md',
+          path: 'm://demo/写作/长文的结构.md',
           type: 'file' as const,
           ext: '.md',
           openable: true,
@@ -228,7 +228,7 @@ export const DEMO_TREE = {
         },
         {
           name: '清晨笔记.md',
-          path: 'weft://demo/写作/清晨笔记.md',
+          path: 'm://demo/写作/清晨笔记.md',
           type: 'file' as const,
           ext: '.md',
           openable: true,
@@ -238,12 +238,12 @@ export const DEMO_TREE = {
     },
     {
       name: '流程',
-      path: 'weft://demo/流程',
+      path: 'm://demo/流程',
       type: 'dir' as const,
       children: [
         {
           name: '发布流程.md',
-          path: 'weft://demo/流程/发布流程.md',
+          path: 'm://demo/流程/发布流程.md',
           type: 'file' as const,
           ext: '.md',
           openable: true,
@@ -255,8 +255,8 @@ export const DEMO_TREE = {
 }
 
 export const DEMO_FILES: Record<string, string> = {
-  'weft://demo/欢迎使用.md': WELCOME_MARKDOWN,
-  'weft://demo/写作/长文的结构.md': `# 长文的结构
+  'm://demo/欢迎使用.md': WELCOME_MARKDOWN,
+  'm://demo/写作/长文的结构.md': `# 长文的结构
 
 一篇长文的力量，来自它愿意慢下来。
 
@@ -285,7 +285,7 @@ flowchart TD
   R -->|是| OK([完成])
 \`\`\`
 `,
-  'weft://demo/写作/清晨笔记.md': `# 清晨笔记
+  'm://demo/写作/清晨笔记.md': `# 清晨笔记
 
 六点二十分，窗外的光还没有完全亮起来。
 
@@ -299,7 +299,7 @@ flowchart TD
 
 > 好的文字像玻璃，你透过它看世界，却看不见它。
 `,
-  'weft://demo/流程/发布流程.md': `# 发布流程
+  'm://demo/流程/发布流程.md': `# 发布流程
 
 从草稿到发布，一共要过四道门。
 

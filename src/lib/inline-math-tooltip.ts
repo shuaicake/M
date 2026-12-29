@@ -17,7 +17,7 @@ function selectedMath(view: EditorView) {
  * 行内公式源码浮层：输入直接写回外层 ProseMirror 的 math_inline 节点，
  * 撤销 / 重做统一走正文历史，避免内层临时 EditorView 另起一套历史。
  */
-export class WeftInlineMathTooltip {
+export class MInlineMathTooltip {
   private readonly view: EditorView
   private readonly content: HTMLElement
   private readonly input: HTMLInputElement
@@ -37,7 +37,7 @@ export class WeftInlineMathTooltip {
     const container = document.createElement('div')
     container.className = 'container'
     const input = document.createElement('input')
-    input.className = 'weft-math-input'
+    input.className = 'm-math-input'
     input.type = 'text'
     input.spellcheck = false
     input.autocomplete = 'off'
@@ -103,7 +103,7 @@ export class WeftInlineMathTooltip {
       const wasActive = this.activePos != null
       this.activePos = null
       this.historySnapshot = null
-      delete this.content.dataset.weftOriginal
+      delete this.content.dataset.mOriginal
       if (wasActive) this.onSessionChange?.(false)
       return
     }
@@ -111,7 +111,7 @@ export class WeftInlineMathTooltip {
       const wasActive = this.activePos != null
       this.activePos = hit.pos
       const value = hit.node.attrs.value
-      this.content.dataset.weftOriginal = value
+      this.content.dataset.mOriginal = value
       // 还没开始写回，先把此刻的撤销栈记下来
       this.historySnapshot = captureHistorySnapshot(view.state)
       this.input.value = value

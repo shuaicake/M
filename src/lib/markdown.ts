@@ -179,7 +179,7 @@ md.renderer.rules.image = (tokens, idx, options, env, self) => {
   const alt = escapeHtml(token.content || '')
   const title = token.attrGet('title')
   const titleAttr = title ? ` title="${escapeHtml(title)}"` : ''
-  return `<video class="weft-export-video" controls preload="metadata" src="${escapeHtml(src)}"${titleAttr}>${alt}</video>`
+  return `<video class="m-export-video" controls preload="metadata" src="${escapeHtml(src)}"${titleAttr}>${alt}</video>`
 }
 
 const defaultFence = md.renderer.rules.fence!
@@ -189,7 +189,7 @@ md.renderer.rules.fence = (tokens, idx, options, env, self) => {
   const language = info.split(/\s+/)[0]
   if (language === 'mermaid') {
     const payload = btoa(unescape(encodeURIComponent(token.content)))
-    return `<div class="weft-mermaid" data-src="${payload}"><div class="weft-mermaid-loading">正在绘制图表…</div></div>`
+    return `<div class="m-mermaid" data-src="${payload}"><div class="m-mermaid-loading">正在绘制图表…</div></div>`
   }
   return defaultFence(tokens, idx, options, env, self)
 }

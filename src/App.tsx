@@ -18,15 +18,15 @@ import { NameDialog } from './components/NameDialog'
 import { FileDropOverlay } from './components/FileDropOverlay'
 import { OpenFolderDialog } from './components/OpenFolderDialog'
 import { SettingsDialog } from './components/SettingsDialog'
-import { Icon, WeftMark } from './components/Icons'
-import { isSelfWrite, paneIdsOf, useWeft } from './store'
+import { Icon, MMark } from './components/Icons'
+import { isSelfWrite, paneIdsOf, useM } from './store'
 import { bridge } from './lib/bridge'
 import { matchesAction } from './lib/keymap'
-import { installOverlayScrollbars } from './lib/overlay-scrollbar'
 import { extractHeadings } from './lib/text'
 import { clearDocHistory } from './lib/doc-history'
 import type { DocTab, EditorMode, PaneId, PaneNode } from './types'
 import { OutlineScrollSpy } from './components/OutlineScrollSpy'
+import { installOverlayScrollbars } from './lib/overlay-scrollbar'
 
 const WysiwygEditor = lazy(() =>
   import('./components/WysiwygEditor').then((mod) => ({ default: mod.WysiwygEditor }))
@@ -62,7 +62,7 @@ const PaneEditor = memo(function PaneEditor({
   active: boolean
 }) {
   const onChange = useCallback(
-    (next: string) => useWeft.getState().updateDoc(doc.path, next),
+    (next: string) => useM.getState().updateDoc(doc.path, next),
     [doc.path],
   )
   const paneKey = `${pane}:${doc.path}`
@@ -118,13 +118,13 @@ function scheduleTreeRefresh() {
   if (treeRefreshTimer) window.clearTimeout(treeRefreshTimer)
   treeRefreshTimer = window.setTimeout(() => {
     treeRefreshTimer = null
-    void useWeft.getState().refreshTree()
+    void useM.getState().refreshTree()
   }, 700)
 }
 
 /** Ctrl+Alt+方向键：按几何位置跳到最近的相邻窗格 */
 function focusPaneInDirection(dir: 'left' | 'right' | 'up' | 'down') {
-  const state = useWeft.getState()
+  const state = useM.getState()
   const panes = Array.from(document.querySelectorAll<HTMLElement>('.editor-pane[data-pane]'))
   const current = panes.find((el) => el.dataset.pane === state.activePane)
   if (!current) return
@@ -159,21 +159,21 @@ function rootRelativeParts(docPath: string, rootPath: string): string[] | null {
 }
 
 export default function App() {
-  const ready = useWeft((state) => state.ready)
-  const docs = useWeft((state) => state.docs)
-  const activePath = useWeft((state) => state.activePath)
-  const mode = useWeft((state) => state.settings.editorMode)
-  const fontSize = useWeft((state) => state.settings.fontSize)
-  const focusMode = useWeft((state) => state.settings.focusMode)
-  const theme = useWeft((state) => state.theme)
-  const toast = useWeft((state) => state.toast)
-  const findOpen = useWeft((state) => state.findOpen)
-  const rootPath = useWeft((state) => state.rootPath)
-  const layout = useWeft((state) => state.layout)
-  const panePaths = useWeft((state) => state.panePaths)
-  const activePane = useWeft((state) => state.activePane)
-  const recentFiles = useWeft((state) => state.settings.recentFiles)
-  const folderAsk = useWeft((state) => state.folderAsk)
+  const ready = useM((state) => state.ready)
+  const docs = useM((state) => state.docs)
+  const activePath = useM((state) => state.activePath)
+  const mode = useM((state) => state.settings.editorMode)
+  const fontSize = useM((state) => state.settings.fontSize)
+  const focusMode = useM((state) => state.settings.focusMode)
+  const theme = useM((state) => state.theme)
+  const toast = useM((state) => state.toast)
+  const findOpen = useM((state) => state.findOpen)
+  const rootPath = useM((state) => state.rootPath)
+  const layout = useM((state) => state.layout)
+  const panePaths = useM((state) => state.panePaths)
+  const activePane = useM((state) => state.activePane)
+  const recentFiles = useM((state) => state.settings.recentFiles)
+  const folderAsk = useM((state) => state.folderAsk)
 
   const active = docs.find((doc) => doc.path === activePath) ?? null
   const paneCount = paneIdsOf(layout).length
@@ -186,11 +186,11 @@ export default function App() {
       docs.filter((item) => item.group === pane).slice(-1)[0] ??
       null
     const relativeParts =
-      doc && !doc.path.startsWith('weft://') && rootPath && !rootPath.startsWith('weft://')
+      doc && !doc.path.startsWith('m://') && rootPath && !rootPath.startsWith('m://')
         ? rootRelativeParts(doc.path, rootPath)
         : null
     const crumbs = !relativeParts
-      ? doc && !doc.path.startsWith('weft://') && rootPath && !rootPath.startsWith('weft://')
+      ? doc && !doc.path.startsWith('m://') && rootPath && !rootPath.startsWith('m://')
         ? // 工作区外的游离文件：没有可截断的相对路径，直接显示完整路径层级
           doc.path.split(/[\\/]/).filter(Boolean)
         : []
@@ -201,11 +201,11 @@ export default function App() {
         data-group={pane}
         data-pane={pane}
         className={`editor-pane${activePane === pane ? ' is-active' : ''}`}
-        onFocusCapture={() => useWeft.getState().focusPane(pane)}
+        onFocusCapture={() => useM.getState().focusPane(pane)}
       >
         <PaneTabs
           pane={pane}
-          onClosePane={paneCount > 1 ? () => useWeft.getState().closePane(pane) : undefined}
+          onClosePane={paneCount > 1 ? () => useM.getState().closePane(pane) : undefined}
         />
         {crumbs.length ? (
           <div className="pane-crumbs">
@@ -243,7 +243,7 @@ export default function App() {
           node.dir === 'row'
             ? (moveEvent.clientX - rect.left) / rect.width
             : (moveEvent.clientY - rect.top) / rect.height
-        useWeft.getState().setSplitRatio(path, value)
+        useM.getState().setSplitRatio(path, value)
       }
       const stop = () => {
         window.removeEventListener('pointermove', move)
@@ -269,11 +269,11 @@ export default function App() {
       </div>
     )
   }
-  const hasFolder = !!rootPath && !rootPath.startsWith('weft://')
+  const hasFolder = !!rootPath && !rootPath.startsWith('m://')
   const rootName = rootPath ? rootPath.split(/[\\/]/).filter(Boolean).pop() ?? rootPath : ''
   const recents = useMemo(() => {
     return (recentFiles || [])
-      .filter((path) => !path.startsWith('weft://'))
+      .filter((path) => !path.startsWith('m://'))
       .slice(0, 5)
       .map((path) => {
         const parts = path.split(/[\\/]/).filter(Boolean)
@@ -284,46 +284,74 @@ export default function App() {
   }, [recentFiles])
   const [createDialog, setCreateDialog] = useState<{ mode: 'file' | 'dir'; dir: string } | null>(null)
   useEffect(() => {
-    if (!useWeft.getState().ready) void useWeft.getState().init()
+    if (!useM.getState().ready) void useM.getState().init()
   }, [])
   useEffect(() => installOverlayScrollbars(), [])
 
   useEffect(() => {
     const targetDir = () => {
-      const state = useWeft.getState()
+      const state = useM.getState()
       const doc = state.docs.find((item) => item.path === state.activePath)
-      if (doc && !doc.path.startsWith('weft://')) return doc.path.replace(/[\\/][^\\/]*$/, '')
+      if (doc && !doc.path.startsWith('m://')) return doc.path.replace(/[\\/][^\\/]*$/, '')
       return state.rootPath
     }
     const onCreate = (mode: 'file' | 'dir') => {
       const dir = targetDir()
       if (dir) setCreateDialog({ mode, dir })
-      else if (mode === 'file') useWeft.getState().newUntitled()
-      else useWeft.getState().showToast('先打开一个文件夹，才能新建文件夹', 'error')
+      else if (mode === 'file') useM.getState().newUntitled()
+      else useM.getState().showToast('先打开一个文件夹，才能新建文件夹', 'error')
     }
     const onFile = () => onCreate('file')
     const onFolder = () => onCreate('dir')
-    window.addEventListener('weft:new-file', onFile)
-    window.addEventListener('weft:new-folder', onFolder)
+    window.addEventListener('m:new-file', onFile)
+    window.addEventListener('m:new-folder', onFolder)
     return () => {
-      window.removeEventListener('weft:new-file', onFile)
-      window.removeEventListener('weft:new-folder', onFolder)
+      window.removeEventListener('m:new-file', onFile)
+      window.removeEventListener('m:new-folder', onFolder)
     }
   }, [])
 
+  // mermaid 是 3MB+ 的大模块：以前 App 一挂载（还在 boot 页）就 import，和首屏脚本、
+  // 首个文档的编辑器加载抢带宽/主线程。改到 ready 之后空闲时再加载。
   useEffect(() => {
+    if (!ready) return
     let dispose: (() => void) | undefined
-    void import('./lib/mermaid').then((m) => {
-      dispose = m.createMermaidObserver()
-    })
-    return () => dispose?.()
-  }, [])
+    let idleId: number | undefined
+    let timer = 0
+    const start = () => {
+      void import('./lib/mermaid').then((m) => {
+        dispose = m.createMermaidObserver()
+      })
+    }
+    if (typeof requestIdleCallback === 'function') {
+      idleId = requestIdleCallback(start, { timeout: 1500 })
+    } else {
+      timer = window.setTimeout(start, 200)
+    }
+    return () => {
+      if (idleId !== undefined && typeof cancelIdleCallback === 'function') cancelIdleCallback(idleId)
+      window.clearTimeout(timer)
+      dispose?.()
+    }
+  }, [ready])
 
-  useEffect(() => bridge.capture.onToast(({ text, kind }) => useWeft.getState().showToast(text, kind)), [])
+  // 首屏稳定后再预热截图覆盖层：预热要在后台建起第二个 WebView2 窗口（建窗必须走
+  // 主线程），启动瞬间就做会和页面加载、首个文档的「正在准备编辑器…」抢主线程，
+  // 两个一起变慢。延后到这里执行，热键早于此时按也没问题（capture_start 会自己建窗，
+  // 抓屏帧先由原生冻结层铺满屏幕）。
+  useEffect(() => {
+    if (!ready) return
+    const timer = window.setTimeout(() => {
+      void bridge.capture.warm?.()
+    }, 3500)
+    return () => window.clearTimeout(timer)
+  }, [ready])
+
+  useEffect(() => bridge.capture.onToast(({ text, kind }) => useM.getState().showToast(text, kind)), [])
 
   useEffect(() => {
     void bridge.capture.setContext({
-      docPath: activePath && !activePath.startsWith('weft://') ? activePath : null,
+      docPath: activePath && !activePath.startsWith('m://') ? activePath : null,
     })
   }, [activePath])
 
@@ -338,11 +366,11 @@ export default function App() {
 
   useEffect(() => {
     const off = bridge.fs.onChanged(async ({ root, name }) => {
-      const state = useWeft.getState()
+      const state = useM.getState()
       const normalized = name.replace(/\\/g, '/')
       const doc = state.docs.find(
         (item) =>
-          !item.path.startsWith('weft://') &&
+          !item.path.startsWith('m://') &&
           item.path.replace(/\\/g, '/').startsWith(root.replace(/\\/g, '/')) &&
           item.path.replace(/\\/g, '/').endsWith(normalized)
       )
@@ -361,7 +389,7 @@ export default function App() {
         if (file.content === doc.content && file.mtime === doc.mtime) return
         scheduleTreeRefresh()
         if (doc.kind === 'image' || doc.kind === 'video') {
-          useWeft.setState((current) => ({
+          useM.setState((current) => ({
             docs: current.docs.map((item) =>
               item.path === doc.path ? { ...item, mtime: file.mtime, savedAt: Date.now() } : item
             ),
@@ -374,7 +402,7 @@ export default function App() {
         }
         // 磁盘内容被外部改掉：旧撤销历史不再对应当前内容，作废
         clearDocHistory(doc.path)
-        useWeft.setState((current) => ({
+        useM.setState((current) => ({
           docs: current.docs.map((item) =>
             item.path === doc.path
               ? { ...item, content: file.content, mtime: file.mtime, savedAt: Date.now() }
@@ -404,17 +432,17 @@ export default function App() {
   useEffect(() => {
     if (!ready) return
     const openFromShell = async (file: string) => {
-      const state = useWeft.getState()
+      const state = useM.getState()
       const dir = file.replace(/[\\/][^\\/]*$/, '')
       const root = state.rootPath
-      const hasRealFolder = !!root && !root.startsWith('weft://')
+      const hasRealFolder = !!root && !root.startsWith('m://')
       // 打开文件不等目录扫描：大文件夹的 readTree(两层) 可能要好几百毫秒到几秒，
       // 先把文件读上屏，文件树在后台加载完再展开到该文件。
       const opening = state.openFile(file)
       if (!hasRealFolder) {
         void state
           .loadFolder(dir)
-          .then(() => useWeft.getState().syncTreeToPath(file))
+          .then(() => useM.getState().syncTreeToPath(file))
           .catch(() => {})
       }
       await opening
@@ -431,10 +459,10 @@ export default function App() {
   useEffect(() => {
     if (!ready) return
     return bridge.app.onOpenFolder((folder) => {
-      const state = useWeft.getState()
+      const state = useM.getState()
       const norm = folder.replace(/[\\/]/g, '/').toLowerCase()
       for (const doc of [...state.docs]) {
-        if (doc.path.startsWith('weft://') || !doc.path.replace(/[\\/]/g, '/').toLowerCase().startsWith(norm)) {
+        if (doc.path.startsWith('m://') || !doc.path.replace(/[\\/]/g, '/').toLowerCase().startsWith(norm)) {
           void state.closeDoc(doc.path)
         }
       }
@@ -445,7 +473,7 @@ export default function App() {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const mod = event.ctrlKey || event.metaKey
-      const state = useWeft.getState()
+      const state = useM.getState()
       const activeDoc = state.docs.find((doc) => doc.path === state.activePath)
 
       if (event.key === 'Escape') {
@@ -569,7 +597,7 @@ export default function App() {
 
       if (matchesAction(state.settings, event, 'newDoc')) {
         event.preventDefault()
-        if (state.rootPath) window.dispatchEvent(new CustomEvent('weft:new-file'))
+        if (state.rootPath) window.dispatchEvent(new CustomEvent('m:new-file'))
         else state.newUntitled()
         return
       }
@@ -582,7 +610,7 @@ export default function App() {
 
       if (event.code === 'KeyM' && event.shiftKey) {
         event.preventDefault()
-        window.dispatchEvent(new CustomEvent('weft:insert-diagram'))
+        window.dispatchEvent(new CustomEvent('m:insert-diagram'))
         return
       }
 
@@ -594,7 +622,7 @@ export default function App() {
           state.showToast('阅读模式下不能插入代码块')
           return
         }
-        window.dispatchEvent(new CustomEvent('weft:insert-code'))
+        window.dispatchEvent(new CustomEvent('m:insert-code'))
         return
       }
 
@@ -606,13 +634,13 @@ export default function App() {
           state.showToast('阅读模式下不能切换行内代码')
           return
         }
-        window.dispatchEvent(new CustomEvent('weft:toggle-code'))
+        window.dispatchEvent(new CustomEvent('m:toggle-code'))
         return
       }
 
       if (matchesAction(state.settings, event, 'projectSearch')) {
         event.preventDefault()
-        useWeft.setState({ sidebarTab: 'search', sidebarOpen: true })
+        useM.setState({ sidebarTab: 'search', sidebarOpen: true })
         window.setTimeout(() => {
           document.querySelector<HTMLInputElement>('.sidebar .searchbox input')?.focus()
         }, 70)
@@ -638,7 +666,7 @@ export default function App() {
     return (
       <div className="app-shell">
         <div className="boot">
-          <WeftMark size={54} />
+          <MMark size={54} />
           <div className="boot__title">M</div>
           <div className="boot__hint">正在整理纸与墨…</div>
         </div>
@@ -661,7 +689,7 @@ export default function App() {
               <div className="welcome">
                 <div className="welcome__inner">
                   <div className="welcome__brand">
-                    <WeftMark size={46} />
+                    <MMark size={46} />
                     <div className="welcome__title">{hasFolder ? `已打开 ${rootName}` : '欢迎使用 M'}</div>
                     <div className="welcome__sub">
                       {hasFolder
@@ -675,28 +703,28 @@ export default function App() {
                       <>
                         <button
                           className="pill-btn is-primary"
-                          onClick={() => useWeft.getState().setPalette('quickopen')}
+                          onClick={() => useM.getState().setPalette('quickopen')}
                         >
                           快速打开
                         </button>
-                        <button className="pill-btn" onClick={() => void useWeft.getState().openFolder()}>
+                        <button className="pill-btn" onClick={() => void useM.getState().openFolder()}>
                           打开文件夹
                         </button>
-                        <button className="pill-btn" onClick={() => useWeft.getState().newUntitled()}>
+                        <button className="pill-btn" onClick={() => useM.getState().newUntitled()}>
                           新建文稿
                         </button>
                       </>
                     ) : (
                       <>
-                        <button className="pill-btn is-primary" onClick={() => void useWeft.getState().openFolder()}>
+                        <button className="pill-btn is-primary" onClick={() => void useM.getState().openFolder()}>
                           打开文件夹
                         </button>
-                        <button className="pill-btn" onClick={() => void useWeft.getState().openFileDialog()}>
+                        <button className="pill-btn" onClick={() => void useM.getState().openFileDialog()}>
                           打开文件
                         </button>
                         <button
                           className="pill-btn"
-                          onClick={() => useWeft.getState().setPalette('quickopen')}
+                          onClick={() => useM.getState().setPalette('quickopen')}
                         >
                           快速打开
                         </button>
@@ -713,7 +741,7 @@ export default function App() {
                             key={item.path}
                             className="welcome__item"
                             title={item.path}
-                            onClick={() => void useWeft.getState().openFile(item.path)}
+                            onClick={() => void useM.getState().openFile(item.path)}
                           >
                             <Icon name="file" size={13} />
                             <span className="welcome__item-name">{item.name}</span>
@@ -751,9 +779,9 @@ export default function App() {
       {folderAsk ? (
         <OpenFolderDialog
           folder={folderAsk}
-          onCancel={() => useWeft.getState().setFolderAsk(null)}
+          onCancel={() => useM.getState().setFolderAsk(null)}
           onChoose={(modeChoice, rememberChoice) => {
-            void useWeft.getState().chooseFolderMode(modeChoice, rememberChoice)
+            void useM.getState().chooseFolderMode(modeChoice, rememberChoice)
           }}
         />
       ) : null}
@@ -764,7 +792,7 @@ export default function App() {
           confirmText="创建"
           onCancel={() => setCreateDialog(null)}
           onConfirm={async (name) => {
-            const state = useWeft.getState()
+            const state = useM.getState()
             const created = await state.createNode(createDialog.dir, createDialog.mode, name)
             setCreateDialog(null)
             if (created) await state.refreshTree()

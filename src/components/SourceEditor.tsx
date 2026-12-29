@@ -274,14 +274,14 @@ export function SourceEditor({ path, markdown, onChange }: Props) {
           {
             key: 'Shift-Mod-k',
             run: () => {
-              window.dispatchEvent(new CustomEvent('weft:insert-code'))
+              window.dispatchEvent(new CustomEvent('m:insert-code'))
               return true
             },
           },
           {
             key: 'Shift-Mod-`',
             run: () => {
-              window.dispatchEvent(new CustomEvent('weft:toggle-code'))
+              window.dispatchEvent(new CustomEvent('m:toggle-code'))
               return true
             },
           },
@@ -444,19 +444,19 @@ export function SourceEditor({ path, markdown, onChange }: Props) {
       view.focus()
     }
 
-    window.addEventListener('weft:goto-line', onLine)
-    window.addEventListener('weft:goto-heading', onHeading)
-    window.addEventListener('weft:insert-diagram', onInsert)
-    window.addEventListener('weft:insert-code', onInsertCode)
-    window.addEventListener('weft:toggle-code', onToggleInline)
-    window.addEventListener('weft:mermaid-focus', onMermaidFocus)
+    window.addEventListener('m:goto-line', onLine)
+    window.addEventListener('m:goto-heading', onHeading)
+    window.addEventListener('m:insert-diagram', onInsert)
+    window.addEventListener('m:insert-code', onInsertCode)
+    window.addEventListener('m:toggle-code', onToggleInline)
+    window.addEventListener('m:mermaid-focus', onMermaidFocus)
     return () => {
-      window.removeEventListener('weft:goto-line', onLine)
-      window.removeEventListener('weft:goto-heading', onHeading)
-      window.removeEventListener('weft:insert-diagram', onInsert)
-      window.removeEventListener('weft:insert-code', onInsertCode)
-      window.removeEventListener('weft:toggle-code', onToggleInline)
-      window.removeEventListener('weft:mermaid-focus', onMermaidFocus)
+      window.removeEventListener('m:goto-line', onLine)
+      window.removeEventListener('m:goto-heading', onHeading)
+      window.removeEventListener('m:insert-diagram', onInsert)
+      window.removeEventListener('m:insert-code', onInsertCode)
+      window.removeEventListener('m:toggle-code', onToggleInline)
+      window.removeEventListener('m:mermaid-focus', onMermaidFocus)
     }
   }, [])
 

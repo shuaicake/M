@@ -25,7 +25,7 @@ import type { EditorView as ProseView } from '@milkdown/kit/prose/view'
  * 原生选区的端点进不了 `contenteditable="false"` 的 node view，ProseMirror 的
  * `selectionToDOM` 写进去只会让浏览器把**整段**选区夹掉（实测 46 字 → 0 字符），
  * 于是「模型写对了、段落高亮没了」。所以拖选过程与松手都**不写模型**，
- * 视觉由两层各自绘制：正文用原生选区、不可编辑块用 `.weft-range-sel` 整块染色。
+ * 视觉由两层各自绘制：正文用原生选区、不可编辑块用 `.m-range-sel` 整块染色。
  *
  * 哪些块算「不可编辑」按 DOM 属性判定，不按节点名：
  * 以后新增视频块 / HTML 块 / 画布块，只要 node view 是 contenteditable=false，
@@ -142,7 +142,7 @@ function crossTrace(step: string, data?: Record<string, unknown>) {
 }
 
 function atomicBlockEls(host: HTMLElement): HTMLElement[] {
-  // host 可能是编辑器外壳（.weft-milkdown / .editor-page），块的直接父节点是 .ProseMirror，
+  // host 可能是编辑器外壳（.m-milkdown / .editor-page），块的直接父节点是 .ProseMirror，
   // 所以先定位根，只认「ProseMirror 的直接子节点」：表格 / 列表内部的 contenteditable=false
   // 是拖拽手柄，不是原子块。
   const root = host.querySelector('.ProseMirror') ?? host
@@ -864,7 +864,7 @@ export function domProseBlockRange(view: ProseView): { from: number; to: number 
  * 改成往 <head> 里写一条按 DOM 结构选择器（:nth-child 路径）命中的动态样式，
  * 单元格被重绘后选择器路径不变，样式自动继续生效。
  */
-const CELL_TINT_STYLE_ID = 'weft-cell-tint-style'
+const CELL_TINT_STYLE_ID = 'm-cell-tint-style'
 
 function cellTintStyleEl(): HTMLStyleElement {
   let el = document.getElementById(CELL_TINT_STYLE_ID) as HTMLStyleElement | null
@@ -1179,7 +1179,7 @@ export function attachUnifiedCopy(
       event.preventDefault()
       // 整块连节点一起删，否则会留下一堆空代码块
       view.dispatch(view.state.tr.delete(held.deleteFrom, held.deleteTo))
-      host.querySelectorAll('.weft-range-sel').forEach((el) => el.classList.remove('weft-range-sel'))
+      host.querySelectorAll('.m-range-sel').forEach((el) => el.classList.remove('m-range-sel'))
       return
     }
 
@@ -1306,7 +1306,7 @@ function previewOffsetAtPointer(
   y: number
 ): number | null {
   const surface =
-    block.querySelector<HTMLElement>('.weft-code-preview code') ??
+    block.querySelector<HTMLElement>('.m-code-preview code') ??
     block.querySelector<HTMLElement>('.milkdown-code-block-placeholder code') ??
     block.querySelector<HTMLElement>('.preview-panel code') ??
     block.querySelector<HTMLElement>('.codemirror-host .cm-content')
@@ -1695,7 +1695,7 @@ function tableRangeAtPos(doc: ProseNode, pos: number): { from: number; to: numbe
  * 表外那段文字上色：它不改 DOM、不改选区，Range 跟着文字排版自动走，滚动也不飘；
  * 表格内被选中的单元格仍由整格染色负责，两层颜色不会叠在同一个文字上。
  */
-const TABLE_DRAG_HIGHLIGHT = 'weft-drag-outside'
+const TABLE_DRAG_HIGHLIGHT = 'm-drag-outside'
 
 type HighlightRegistryLike = {
   set: (name: string, highlight: unknown) => void
@@ -1718,14 +1718,14 @@ export function clearTableDragHighlight() {
 }
 
 /**
- * 表格拖选覆盖到表外文字时，那段文字由 `::highlight(weft-drag-outside)` 单独上色，
+ * 表格拖选覆盖到表外文字时，那段文字由 `::highlight(m-drag-outside)` 单独上色，
  * 原生选区的 `::selection` 必须在这期间对表外段落透明，否则同一段文字被半透明青色叠两次，
  * 颜色翻倍成「双重阴影」。用根节点上的类做开关，CSS 只需让这个类下的正文选区透明；
  * 表格单元格仍由整格染色负责（其 ::selection 本来就是透明的）。
  */
 function setTableDragOutsideClass(on: boolean) {
   try {
-    document.documentElement.classList.toggle('weft-table-drag', on)
+    document.documentElement.classList.toggle('m-table-drag', on)
   } catch {
     /* 无 DOM 环境忽略 */
   }
@@ -1785,7 +1785,7 @@ const PROSE_OBSERVE_OPTIONS: MutationObserverInit = {
 /**
  * 临时让 ProseMirror 的 MutationObserver 看不见这次 DOM 改动。
  *
- * 为什么必须这样：给 PM 托管的 `<code>` 切 `.weft-inline-selected` 只是样式开关，
+ * 为什么必须这样：给 PM 托管的 `<code>` 切 `.m-inline-selected` 只是样式开关，
  * 不是文档内容变化。若被 PM 的 DOMObserver 记到，属性变更会被当成外部改 DOM 并把
  * 所在节点标脏，随后 `updateState` 整篇重画 → Milkdown 列表项等自定义节点视图被
  * 销毁重建 → 列表项挂载时的 `scheduleRestore` 拿全选（AllSelection）的 anchor/head
@@ -1866,17 +1866,17 @@ function syncInlineCodeSelectedClass(view?: ProseView | null) {
       }
     }
     const toRemove: Element[] = []
-    document.querySelectorAll('code.weft-inline-selected').forEach((code) => {
+    document.querySelectorAll('code.m-inline-selected').forEach((code) => {
       if (!selected.has(code)) toRemove.push(code)
     })
     const toAdd: Element[] = []
     selected.forEach((code) => {
-      if (!code.classList.contains('weft-inline-selected')) toAdd.push(code)
+      if (!code.classList.contains('m-inline-selected')) toAdd.push(code)
     })
     if (!toRemove.length && !toAdd.length) return
     withoutProseMutations(view ?? null, () => {
-      for (const code of toRemove) code.classList.remove('weft-inline-selected')
-      for (const code of toAdd) code.classList.add('weft-inline-selected')
+      for (const code of toRemove) code.classList.remove('m-inline-selected')
+      for (const code of toAdd) code.classList.add('m-inline-selected')
     })
   } catch {
     /* 选区不可读时忽略 */
@@ -1921,7 +1921,7 @@ function paintTableDragHighlight(view: ProseView, anchorPos: number, headPos: nu
  * 把端点退到「块外最近的正文位置」。
  *
  * 块（code_block / 图片 / hr）是原子的：模型选区只负责画块与块之间的正文，
- * 块本身由 `.weft-range-sel` 染色，所以端点绝不能落在块里。
+ * 块本身由 `.m-range-sel` 染色，所以端点绝不能落在块里。
  *
  * 两个容易踩的坑：
  * 1. 只做一次 findFrom 会落进**相邻的另一个块**（两个代码块紧挨着时必然发生），
@@ -1993,7 +1993,7 @@ function ensureCmDragAnchor(view: ProseView, host: HTMLElement) {
  * 拖选起点落在「冷代码块」（未聚焦、CM 是 contenteditable=false）里的原生文字选区。
  *
  * 冷块在 pointerdown 时被 selection-guard 归为「正文起手」（pmCrossBlockDrag），
- * 于是整块被当成跨块选区染成 `.weft-range-sel`——哪怕指针始终在这个块里、只是拖选
+ * 于是整块被当成跨块选区染成 `.m-range-sel`——哪怕指针始终在这个块里、只是拖选
  * 块内几行文字。这里在整块被纳入前拦掉：起点和指针都在同一个冷块里 = 块内字符级
  * 选区，不整块染色。
  */
@@ -2042,7 +2042,7 @@ export function refreshCrossBlockSelectionHead(view: ProseView, host: HTMLElemen
      * 这种块按正文起手处理（不是 CM 起手），但没有逐帧补画，正文那半在拖动过程中
      * 完全没有原生选区高亮，只有整块染色 —— 看起来就是「块被选中了、文字没选中」，
      * 松手收尾时才被补上。这里和表格内起手一样，逐帧把块外那段正文铺进原生选区。
-     * 拖选期间块本身只留 `.weft-range-sel` 一层染色（CSS 同时把冷块的 ::selection 隐藏）。
+     * 拖选期间块本身只留 `.m-range-sel` 一层染色（CSS 同时把冷块的 ::selection 隐藏）。
      */
     const codeStart = enclosingCodeBlockStart(doc, tableAnchor)
     if (codeStart != null) {
@@ -2115,7 +2115,7 @@ export function refreshCrossBlockSelectionHead(view: ProseView, host: HTMLElemen
     return crossTrace('head:in-origin', { y: Math.round(ptr.y) })
   }
   /**
-   * 指针离开起手块之后：块内那层 CM 选区保持原样（CSS 在 `.weft-range-sel` 里已经把它藏掉），
+   * 指针离开起手块之后：块内那层 CM 选区保持原样（CSS 在 `.m-range-sel` 里已经把它藏掉），
    * 正文那半交给原生选区。
    *
    * 这里**不要**去 destroy CodeMirror 的 mouseSelection：一旦把它拆掉，Chrome 会接手
@@ -2366,7 +2366,7 @@ export function finalizeProseCrossBlockSelection(view: ProseView, host: HTMLElem
   syncCodeBlocksInSelection(view, host)
   collapseTintedCmSelections(host)
   /**
-   * 松手后**保留**表外高亮与 `weft-table-drag` 类：拖动中和松手后始终由同一层
+   * 松手后**保留**表外高亮与 `m-table-drag` 类：拖动中和松手后始终由同一层
    * `::highlight` 上色。之前松手就把高亮清掉、换回原生 `::selection` 上色，
    * 两种绘制方式算出来的行框矩形不一致（Highlight 铺满整行高度，原生选区只包字行），
    * 看起来就是「松手前后文字背景粗细不一样」。高亮和类只在选区被清掉 / 被替换时
@@ -2495,7 +2495,7 @@ function syncCellsNow(view: ProseView, host: HTMLElement) {
 
 function isTableDragClassOn() {
   try {
-    return document.documentElement.classList.contains('weft-table-drag')
+    return document.documentElement.classList.contains('m-table-drag')
   } catch {
     return false
   }
@@ -2553,7 +2553,7 @@ function syncBlocksNow(view: ProseView, host: HTMLElement) {
     }
     // 图片块默认不参与整块染色：单击图片是 ProseMirror 的 NodeSelection（范围恰好
     // 等于整块），鼠标按下也会落一个折叠 TextSelection 在块上——这两种都不是「选文字」，
-    // 不该整块染成 .weft-range-sel（用户说的「点一下图片变绿背景」）。
+    // 不该整块染成 .m-range-sel（用户说的「点一下图片变绿背景」）。
     // 只有真正在拖选（live/held，即指针正拖着）或 Ctrl+A 全选（AllSelection）时，
     // 图片块才随选区一起整块染色。
     if (on && el.classList.contains('milkdown-image-block')) {
@@ -2564,19 +2564,19 @@ function syncBlocksNow(view: ProseView, host: HTMLElement) {
     if (!on) return
 
     engaged.add(el)
-    if (!el.classList.contains('weft-range-sel')) el.classList.add('weft-range-sel')
+    if (!el.classList.contains('m-range-sel')) el.classList.add('m-range-sel')
     /**
      * 这里**不能**再清块内 CM 选区。
      * `cm.dispatch` 会让 CM 重新绘制并把「折叠在块内」的选区写进 DOM，
      * 于是每一帧都是「我们染色 → CM 写折叠选区 → 原生选区被顶掉」，
      * 表现就是疯狂抖动 + 拖出来以后外面什么都没有。
-     * 块内那层高亮由 CSS 在 `.weft-range-sel` 里直接隐藏（纯视觉，不碰 CM）。
+     * 块内那层高亮由 CSS 在 `.m-range-sel` 里直接隐藏（纯视觉，不碰 CM）。
      */
   })
 
   blocks.forEach((el) => {
     if (engaged.has(el)) return
-    if (el.classList.contains('weft-range-sel')) el.classList.remove('weft-range-sel')
+    if (el.classList.contains('m-range-sel')) el.classList.remove('m-range-sel')
   })
 }
 
@@ -2589,7 +2589,7 @@ function syncBlocksNow(view: ProseView, host: HTMLElement) {
  * 会把块内内容当成「待写回」的改动，实测会把别的块的文字换进来，属于毁数据的问题。
  */
 function collapseTintedCmSelections(host: HTMLElement) {
-  host.querySelectorAll('.milkdown-code-block.weft-range-sel').forEach((el) => {
+  host.querySelectorAll('.milkdown-code-block.m-range-sel').forEach((el) => {
     if (!(el instanceof HTMLElement)) return
     const cm = cmView(el)
     if (!cm) return

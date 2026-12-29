@@ -23,7 +23,7 @@ interface MarkdownIoSpec {
 
 interface NodeSpecWithVideo {
   toMarkdown?: MarkdownIoSpec
-  __weftVideoPatched?: boolean
+  __mVideoPatched?: boolean
 }
 
 /** mdast 节点（只关心 url/alt/title 与 children） */
@@ -36,7 +36,7 @@ interface MdastNode {
 }
 
 /** remark 插件：解析完成后、转 ProseMirror 之前，把视频图片节点的 alt（说明文字）挪进 title */
-export function weftVideoRemarkPlugin() {
+export function mVideoRemarkPlugin() {
   return (tree: MdastNode) => {
     const walk = (node: MdastNode) => {
       const url = typeof node.url === 'string' ? node.url : ''
@@ -64,10 +64,10 @@ export function patchVideoImageBlockSchema(schema: Schema): boolean {
   const nodeType = (schema.nodes as Record<string, { spec: NodeSpecWithVideo } | undefined>)['image-block']
   if (!nodeType) return false
   const spec = nodeType.spec
-  if (spec.__weftVideoPatched) return false
+  if (spec.__mVideoPatched) return false
   const originalToMarkdown = spec.toMarkdown
   if (!originalToMarkdown) return false
-  spec.__weftVideoPatched = true
+  spec.__mVideoPatched = true
   spec.toMarkdown = {
     match: (node) => originalToMarkdown.match(node),
     runner: (state, node) => {

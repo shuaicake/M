@@ -1,8 +1,8 @@
-import type { Settings, WeftBridge } from '../types'
+import type { Settings, MBridge } from '../types'
 import { DEMO_FILES, DEMO_TREE } from './samples'
 
-const DB_KEY = 'weft.demo.files'
-const SETTINGS_KEY = 'weft.demo.settings'
+const DB_KEY = 'm.demo.files'
+const SETTINGS_KEY = 'm.demo.settings'
 
 const defaultSettings: Settings = {
   theme: 'system',
@@ -22,7 +22,7 @@ const defaultSettings: Settings = {
   openFolderMode: 'ask',
   keymapPreset: 'm',
   keybindings: {},
-  captureShortcut: 'CommandOrControl+Alt+X',
+  captureShortcut: 'CommandOrControl+Q',
   captureHistoryLimit: 20,
   capturePaste: true,
   captureHdpi: true,
@@ -60,7 +60,7 @@ function saveDemoFiles(files: Record<string, string>) {
 }
 
 /** 浏览器环境下的降级实现，便于在开发时直接预览界面。 */
-function createMockBridge(): WeftBridge {
+function createMockBridge(): MBridge {
   let files = loadDemoFiles()
   let settings: Settings = defaultSettings
   try {
@@ -225,15 +225,20 @@ function createMockBridge(): WeftBridge {
       },
     },
     capture: {
+      warm: async () => false,
       start: async () => false,
       peek: async () => false,
       unpeek: async () => false,
       refresh: async () => null,
       session: async () => null,
+      frame: async () => null,
+      cursorPos: async () => null,
       ready: async () => false,
       close: async () => false,
       save: async () => '',
       saveAs: async () => '',
+      saveTo: async () => '',
+      defaultSaveDir: async () => '',
       copy: async () => false,
       copyText: async () => false,
       pin: async () => null,
@@ -266,6 +271,20 @@ function createMockBridge(): WeftBridge {
       scrollAuto: async () => false,
       scrollStep: async () => false,
       scrollAxis: async () => false,
+      scrollWheel: async () => false,
+      scrollTrim: async () => false,
+      scrollShift: async () => false,
+      scrollPeekImage: async () => null,
+      onScrollAction: () => () => {},
+      onScrollHotkey: () => () => {},
+      scrollRefocus: async () => false,
+      scrollWindow: async () => false,
+      scrollMaskOpen: async () => false,
+      scrollPreviewOpen: async () => false,
+      onScrollFinish: () => () => {},
+      onScrollCancel: () => () => {},
+      onBegin: () => () => {},
+      onClear: () => () => {},
       editImage: async () => false,
       takeEdit: async () => null,
       setScrollInteractive: () => {},
@@ -276,16 +295,25 @@ function createMockBridge(): WeftBridge {
       onScrollCrop: () => () => {},
       onScrollCmd: () => () => {},
       history: async () => [],
+      historyGet: async () => '',
+      historyAdd: async () => false,
+      historySnapshot: async () => null,
       historyCopy: async () => '',
       historyPin: async () => null,
       historySave: async () => '',
       historyRemove: async () => false,
       pinGet: async () => null,
+      pinCurrent: async () => null,
+      pinSelfId: async () => '',
       pinMenu: async () => false,
       pinClose: async () => false,
       pinSetImage: async () => false,
       pinMove: async () => false,
       pinZoom: async () => false,
+      pinResize: async () => false,
+      pinSetTop: async () => false,
+      pinReady: async () => false,
+      pinSetThrough: async () => false,
       onPinAction: () => () => {},
       onPinInit: () => () => {},
       onToast: () => () => {},
@@ -295,5 +323,5 @@ function createMockBridge(): WeftBridge {
   }
 }
 
-export const bridge: WeftBridge = window.weft ?? createMockBridge()
-export const isDesktop = Boolean(window.weft?.isElectron)
+export const bridge: MBridge = window.m ?? createMockBridge()
+export const isDesktop = Boolean(window.m?.isElectron)

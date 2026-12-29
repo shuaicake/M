@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useWeft } from '../store'
+import { useM } from '../store'
 import { Icon } from './Icons'
 import { bridge } from '../lib/bridge'
 import { ContextMenu, type MenuItem } from './ContextMenu'
@@ -11,7 +11,7 @@ function loadExport() {
   return import('../lib/export')
 }
 
-const LAST_OPTIONS_KEY = 'weft.export.lastOptions'
+const LAST_OPTIONS_KEY = 'm.export.lastOptions'
 
 function loadLastOptions(): ExportOptions | undefined {
   try {
@@ -31,15 +31,15 @@ function saveLastOptions(options: ExportOptions) {
 }
 
 export function ExportButton() {
-  const docs = useWeft((state) => state.docs)
-  const activePath = useWeft((state) => state.activePath)
-  const showToast = useWeft((state) => state.showToast)
+  const docs = useM((state) => state.docs)
+  const activePath = useM((state) => state.activePath)
+  const showToast = useM((state) => state.showToast)
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
   const [dialog, setDialog] = useState<{ format: ExportFormat; docName: string } | null>(null)
   const [busy, setBusy] = useState(false)
 
   const active = docs.find((doc) => doc.path === activePath)
-  const docPath = active && !active.path.startsWith('weft://') ? active.path : null
+  const docPath = active && !active.path.startsWith('m://') ? active.path : null
   const editableContent = active && active.kind === 'markdown' ? active.content : ''
 
   const reportResult = (result: ExportResult | null) => {
@@ -120,7 +120,7 @@ export function ExportButton() {
       label: '在资源管理器中显示',
       icon: 'external',
       onClick: () => {
-        if (!active || active.path.startsWith('weft://')) {
+        if (!active || active.path.startsWith('m://')) {
           showToast('当前是演示文档')
           return
         }
