@@ -264,9 +264,25 @@ function peekCapture() {
   return true
 }
 
+/** 长截图期间覆盖层不只要透明，还得鼠标穿透：否则滚轮/点击都落在覆盖层上，
+ *  注入到前台窗口的滚轮也会被这层置顶接管，页面永远滚不动。 */
+function setOverlayThrough(through) {
+  const overlay = state.overlay
+  if (!overlay || overlay.isDestroyed()) return false
+  try {
+    overlay.setIgnoreMouseEvents(!!through, { forward: true })
+  } catch {
+    return false
+  }
+  return true
+}
+
 function unpeekCapture() {
   const overlay = state.overlay
   if (!overlay || overlay.isDestroyed()) return false
+  try {
+    overlay.setIgnoreMouseEvents(false)
+  } catch {}
   try {
     overlay.setOpacity(1)
   } catch {
@@ -307,7 +323,7 @@ async function refreshCapture() {
 async function startCapture() {
   // 截图已经打开时再按快捷键：留在当前这次，不要关掉重开
   if (state.overlay && !state.overlay.isDestroyed()) {
-    if (state.scroll) return true
+    if (scrollActive()) return true
     if (!state.overlay.isVisible()) state.overlay.show()
     state.overlay.focus()
     return true
@@ -387,7 +403,7 @@ async function startCapture() {
   // 兜底：渲染层若因异常没有回调 ready，也别把覆盖层一直藏着
   setTimeout(() => {
     // 已经进入长截图时覆盖层是故意藏起来的，不能再兜底显示回来
-    if (state.scroll) return
+    if (scrollActive()) return
     if (state.overlay === overlay && !overlay.isDestroyed() && !overlay.isVisible()) {
       revealOverlay(overlay)
     }
@@ -428,7 +444,10 @@ function fadeWindow(win, from, to, done) {
 
 function revealOverlay(overlay) {
   if (!overlay || overlay.isDestroyed()) return
-  fadeWindow(overlay, 0, 1)
+  // 直接显示：之前的 8 步淡入大约 130ms，用户会感觉截图界面「慢慢浮现」。
+  try {
+    overlay.setOpacity(1)
+  } catch {}
   overlay.show()
   overlay.focus()
 }
@@ -438,9 +457,10 @@ function closeOverlay() {
   state.overlay = null
   state.session = null
   if (!overlay || overlay.isDestroyed()) return
-  fadeWindow(overlay, overlay.getOpacity?.() || 1, 0, () => {
-    if (!overlay.isDestroyed()) overlay.destroy()
-  })
+  // 直接销毁：淡出同样拖慢关闭手感
+  try {
+    overlay.destroy()
+  } catch {}
 }
 
 function focusMain() {
@@ -1221,6 +1241,30 @@ function closeScrollWindows() {
   closeOverlay()
 }
 
+/** 长截图是否正在运行（新引擎 scroll.cjs 或旧实现任一在跑） */
+function scrollActive() {
+  return Boolean(state.scroll || scrollEngine.state.session)
+}
+
+/** 统一关闭长截图：新引擎浮窗 + 会话、旧实现、覆盖层一并收起 */
+function closeScrollAll() {
+  try {
+    scrollEngine.cancel()
+  } catch {}
+  try {
+    scrollEngine.closeWindows()
+  } catch {}
+  closeScrollWindows()
+  // 退出长截图要把覆盖层的鼠标穿透/透明度恢复，避免下一次截图覆盖层不接收鼠标
+  const overlay = state.overlay
+  if (overlay && !overlay.isDestroyed()) {
+    try {
+      overlay.setIgnoreMouseEvents(false)
+    } catch {}
+  }
+  closeOverlay()
+}
+
 // ---------- OCR ----------
 
 const OCR_SCRIPT = String.raw`
@@ -1724,7 +1768,7 @@ function registerIpc() {
   })
 
   ipcMain.handle('capture:close', () => {
-    closeOverlay()
+    closeScrollAll()
     return true
   })
 
@@ -1732,6 +1776,12 @@ function registerIpc() {
   ipcMain.handle('m:cmd', async (_event, cmd, args = {}) => {
     const a = args || {}
     switch (cmd) {
+      // 诊断前端的滚动日志（window.m.app.log 在 Electron 下没有别的落点）
+      case 'log': {
+        const text = String(a.message || args || '')
+        if (text) console.log('[m-render]', text)
+        return true
+      }
       case 'capture_scroll_notify': {
         if (a.kind === 'finish') {
           // 工具条「完成」：取图并广播 scroll:finish 给覆盖层
@@ -1762,7 +1812,7 @@ function registerIpc() {
         return true
       }
       case 'capture_scroll_window_close': {
-        scrollEngine.closeWindows()
+        closeScrollAll()
         return true
       }
       case 'capture_toolbar_position': {
@@ -1795,6 +1845,7 @@ function registerIpc() {
     if (!dataUrl.startsWith('data:image/')) return ''
     await recordHistory(dataUrl)
     const url = await saveFromDataUrl(dataUrl, { insert: payload.insert !== false })
+    try { scrollEngine.cancel(); scrollEngine.closeWindows() } catch {}
     closeOverlay()
     focusMain()
     return url || 'ok'
@@ -2006,7 +2057,15 @@ function registerIpc() {
   })
 
   // ---------- 长截图（新引擎：scroll.cjs，与 Tauri 期前端协议对齐） ----------
-  ipcMain.handle('capture:scroll:start', (_e, bounds) => scrollEngine.start(bounds || {}))
+  ipcMain.handle('capture:scroll:start', async (_e, bounds) => {
+    const ok = await scrollEngine.start(bounds || {})
+    if (ok) {
+      // 隐藏并穿透：长截图期间页面要接收真实滚轮/点击，覆盖层不能挡在最上层
+      peekCapture()
+      setOverlayThrough(true)
+    }
+    return ok
+  })
 
   ipcMain.handle('capture:scroll:ready', () => scrollEngine.tickImmediate())
 
@@ -2038,7 +2097,7 @@ function registerIpc() {
       scrollEngine.createBarWindow(Number(x) || 0, Number(y) || 0)
       return true
     }
-    scrollEngine.closeWindows()
+    closeScrollAll()
     return true
   })
 
@@ -2086,7 +2145,7 @@ function registerIpc() {
   ipcMain.handle('capture:edit', (_e, dataUrl, bounds) => {
     if (!String(dataUrl || '').startsWith('data:image/')) return false
     state.pendingEdit = { dataUrl: String(dataUrl), bounds: bounds || null }
-    closeScrollWindows()
+    closeScrollAll()
     void startCapture()
     return true
   })
@@ -2100,8 +2159,7 @@ function registerIpc() {
   ipcMain.handle('capture:scroll:keys', () => true)
 
   ipcMain.handle('capture:scroll:cancel', () => {
-    scrollEngine.cancel()
-    scrollEngine.closeWindows()
+    closeScrollAll()
     return true
   })
 

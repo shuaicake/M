@@ -1407,7 +1407,22 @@ export function Overlay() {
   useEffect(() => {
     if (!scrollMode) return
     const off = cap?.onScrollMeta((meta) => {
-      setScrollMeta(meta)
+      // 轻量比较：meta 每 100ms 广播一次，无变化时不触发覆盖层重渲染
+      setScrollMeta((prev) => {
+        if (
+          prev &&
+          prev.width === meta.width &&
+          prev.height === meta.height &&
+          prev.frameCount === meta.frameCount &&
+          prev.viewTop === meta.viewTop &&
+          prev.frameHeight === meta.frameHeight &&
+          prev.axis === meta.axis &&
+          (prev.message || '') === (meta.message || '')
+        ) {
+          return prev
+        }
+        return meta
+      })
       if (meta.message) setHint(meta.message)
     })
     // 工具条窗口点「完成」/「取消」时通知覆盖层
@@ -4098,8 +4113,7 @@ export function Overlay() {
       setScrollMode(false)
       setScrollMeta(null)
       void cap?.scrollWindow(false)
-      // 等新画面提交后再显示覆盖层，避免先闪一下冻结帧
-      await nextFrame()
+      // 等新画面提交后再显示覆盖层（只等一帧，避免长截图结束还要拖一拍）
       await nextFrame()
       void cap.unpeek()
     } catch (error) {
@@ -5214,7 +5228,7 @@ export function Overlay() {
     }
     root.addEventListener('wheel', onWheel, { passive: false })
     return () => root.removeEventListener('wheel', onWheel)
-  }, [phase, tool, lineWidth, textSize, stepSize, magnifierZoom, highlightAlpha, pixelStrength])
+  }, [phase, tool, lineWidth, textSize, stepSize, magnifierZoom, highlightAlpha, pixelStrength, scrollMode])
 
   const onBarGripDown = (event: React.PointerEvent<HTMLButtonElement>) => {
     event.preventDefault()

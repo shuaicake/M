@@ -38,25 +38,35 @@ function ScrollPreview() {
   }, [])
 
   useEffect(() => {
-    const log = (text: string) => void window.m?.app.log?.(text)
     let lastEventAt = 0
-    const apply = (next: ScrollMeta, source: string) => {
+    const apply = (next: ScrollMeta) => {
       if (!next || typeof next !== 'object') return
       setMeta((prev) => {
         // 轮询拉回来的是 light 版本（不带缩略图），沿用上一次的图
         const merged: ScrollMeta = next.preview ? next : { ...next, preview: prev?.preview }
-        const key = (m: ScrollMeta | null) =>
-          m
-            ? `${m.width}x${m.height}|top=${m.viewTop}|len=${m.frameHeight}|trim=${m.trimTop}-${m.trimBottom}|${m.axis}|msg=${m.message || ''}|img=${(m.preview || '').length}`
-            : 'null'
-        if (prev && key(prev) === key(merged)) return prev
-        log(`preview meta ${source} ${key(merged)}`)
+        // 不能把 preview 本身拼进比较 key：整张缩略图是几十 KB 的 base64 字符串，
+        // 每帧拼接/比较一次会把预览窗拖到掉帧。这里用字符串引用比较（同一份缓存
+        // 字符串 === 相同），只在真正变化时才重渲染。
+        if (
+          prev &&
+          prev.width === merged.width &&
+          prev.height === merged.height &&
+          prev.viewTop === merged.viewTop &&
+          prev.frameHeight === merged.frameHeight &&
+          prev.trimTop === merged.trimTop &&
+          prev.trimBottom === merged.trimBottom &&
+          prev.axis === merged.axis &&
+          (prev.message || '') === (merged.message || '') &&
+          prev.preview === merged.preview
+        ) {
+          return prev
+        }
         return merged
       })
     }
     const off = cap?.onScrollMeta?.((next) => {
       lastEventAt = Date.now()
-      apply(next, 'evt')
+      apply(next)
     })
     // 兜底轮询：只有事件超过 600ms 没来时（漏投 / 窗口被节流）才主动拉一次，
     // 避免每次 meta 都在主线程重新编码预览图
@@ -65,12 +75,12 @@ function ScrollPreview() {
       void cap
         ?.scrollMeta?.(true)
         .then((value) => {
-          if (value) apply(value, 'poll')
+          if (value) apply(value)
         })
         .catch(() => {})
     }, 250)
     void cap?.scrollMeta?.(false).then((value) => {
-      if (value) apply(value, 'init')
+      if (value) apply(value)
     })
     return () => {
       window.clearInterval(timer)
