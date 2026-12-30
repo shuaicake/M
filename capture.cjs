@@ -176,15 +176,18 @@ function historyItem(id) {
   return state.history.find((item) => item.id === id) || null
 }
 
+function pageRel(page) {
+  return page === 'capture' || page === 'pin' || page === 'record' ? `pages/${page}` : page
+}
+
 function pageUrl(page) {
-  const path = page === 'capture' || page === 'pin' || page === 'record' ? `pages/${page}` : page
-  return `${DEV_URL}/${path}.html`
+  return `${DEV_URL}/${pageRel(page)}.html`
 }
 
 function devOrFile(win, page) {
-  const path = page === 'capture' || page === 'pin' || page === 'record' ? `pages/${page}` : page
+  const rel = pageRel(page)
   if (isDev) return win.loadURL(pageUrl(page))
-  return win.loadFile(path.join(__dirname, 'dist', `${path}.html`))
+  return win.loadFile(path.join(__dirname, 'dist', `${rel}.html`))
 }
 
 function unionOf(displays) {
@@ -371,7 +374,16 @@ async function startCapture() {
     if (state.overlay === overlay) state.overlay = null
     state.session = null
   })
-  await devOrFile(overlay, 'capture')
+  try {
+    await devOrFile(overlay, 'capture')
+  } catch (error) {
+    // 页面没加载出来时清掉半成品窗口，避免 state.overlay 残留导致下次 start 直接复用空白窗口
+    console.error('[capture] overlay page load failed:', error && error.message)
+    if (!overlay.isDestroyed()) overlay.destroy()
+    state.overlay = null
+    state.session = null
+    return false
+  }
   // 兜底：渲染层若因异常没有回调 ready，也别把覆盖层一直藏着
   setTimeout(() => {
     // 已经进入长截图时覆盖层是故意藏起来的，不能再兜底显示回来
