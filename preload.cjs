@@ -43,6 +43,7 @@ contextBridge.exposeInMainWorld('m', {
   },
   app: {
     info: () => invoke('app:info'),
+    log: (message) => invoke('m:cmd', 'log', { message: String(message ?? '') }),
     nativeTheme: () => invoke('native:theme'),
     openExternal: (url) => invoke('shell:openExternal', url),
     defaultApps: () => invoke('app:defaultApps'),

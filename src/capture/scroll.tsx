@@ -134,7 +134,23 @@ function ScrollBar() {
   useEffect(() => {
     const apply = (next: ScrollMeta | null) => {
       if (!next || typeof next !== 'object') return
-      setMeta(next)
+      // 轻量字段比较：采样每 100ms 广播一次 meta，字段没变就不重渲染工具条
+      setMeta((prev) => {
+        if (
+          prev &&
+          prev.width === next.width &&
+          prev.height === next.height &&
+          prev.frameCount === next.frameCount &&
+          prev.axis === next.axis &&
+          prev.viewTop === next.viewTop &&
+          prev.frameHeight === next.frameHeight &&
+          (prev.message || '') === (next.message || '') &&
+          prev.auto === next.auto
+        ) {
+          return prev
+        }
+        return next
+      })
       setAuto(!!next.auto)
     }
     const off = cap?.onScrollMeta(apply)

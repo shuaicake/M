@@ -7,7 +7,7 @@
  * scrollpreview.tsx）对齐：
  * - 三个浮窗：scroll（工具条）、scrollmask（选区遮罩）、scrollpreview（侧边预览）；
  * - 后端按选区反复抓屏，用「行哈希 + 行灰度指纹」找相邻帧重叠，把新内容拼到结果里；
- * - 进度通过 scroll:meta 广播给工具条和预览窗，完成/取消/动作通过
+ * - 进度通过 capture:scroll:meta 广播给工具条和预览窗，完成/取消/动作通过
  *   scroll:finish / scroll:cancel / scroll:action 通知覆盖层。
  *
  * 算法是 Tauri 版 scroll.rs 的忠实移植：精确行哈希 → 模糊行签名兜底；支持向上滚
@@ -342,13 +342,15 @@ class ScrollSession {
     candidates.sort((a, b) => a - b)
     const uniq = [...new Set(candidates)]
     let best = null
-    const step = Math.max(1, Math.floor(movingHeight / 40))
     for (const shift of uniq) {
       const y0 = Math.max(movingStart, -shift)
       const y1 = Math.min(movingEnd, rh - shift)
       if (y1 <= y0) continue
       const overlap = y1 - y0
       if (overlap < minOverlap) continue
+      // 与 Rust 版一致：按该候选的重叠高度 / 64 抽样（每 64 行至少看 1 行）。
+      // 之前用 movingHeight/40 固定步长，重叠区短时取样过稀、漏判位移。
+      const step = Math.max(1, Math.floor(overlap / 64))
       let total = 0
       let count = 0
       let bad = 0
@@ -470,6 +472,17 @@ class ScrollSession {
     const trimTop = Math.min(this.trimTop, axisLen)
     const trimBottom =
       axisLen === 0 ? 0 : Math.max(Math.min(trimTop + 1, axisLen), Math.min(this.trimBottom, axisLen))
+    // 预览图是整张长图缩略图：只有结果真的变了（拼进新内容 / 裁剪 / 换轴）才重新
+    // 编码成 PNG，否则每次轮询都重编码一帧 480x1200 的图再 IPC 给三个窗口，主进程卡死。
+    let preview = null
+    if (!light) {
+      const key = `${this.result.width}x${this.result.height}:${this.axis}:${trimTop}:${trimBottom}:${this.frameCount}`
+      if (this._previewKey !== key) {
+        this._previewKey = key
+        this._preview = previewDataUrl(this.result, this.axis)
+      }
+      preview = this._preview || null
+    }
     return {
       width,
       height,
@@ -481,7 +494,7 @@ class ScrollSession {
       trimBottom,
       axis: this.axis,
       auto: this.auto,
-      preview: light ? null : previewDataUrl(this.result, this.axis),
+      preview,
     }
   }
 
@@ -535,15 +548,15 @@ function pixelsToPngDataUrl(width, height, rgba) {
   const { nativeImage } = electron || {}
   if (!nativeImage) return ''
   // Electron nativeImage.createFromBuffer 支持 raw 位图：需要 BGRA 预乘
+  // pixels 来自 nativeImage.toBitmap()，本身已是 BGRA（Windows 位图顺序）。
+  // 之前这里又交换了一次 R/B，导致从 Bitmap 出来的图红蓝颠倒（长图颜色发脏）。
   const bgra = Buffer.alloc(width * height * 4)
   for (let i = 0; i < width * height; i += 1) {
     const s = i * 4
-    const a = rgba[s + 3]
-    // premultiply like SkBitmap expects? createFromBuffer{raw} uses non-premultiplied for buffers created with width/height
-    bgra[s] = rgba[s + 2]
+    bgra[s] = rgba[s]
     bgra[s + 1] = rgba[s + 1]
-    bgra[s + 2] = rgba[s]
-    bgra[s + 3] = a
+    bgra[s + 2] = rgba[s + 2]
+    bgra[s + 3] = rgba[s + 3]
   }
   const img = nativeImage.createFromBuffer(bgra, { width, height })
   return img.toDataURL()
@@ -575,17 +588,23 @@ function previewDataUrl(buffer, axis) {
           ? (sx * buffer.width + sy) * 4
           : (sy * buffer.width + sx) * 4
       const dst = (ty * tw + tx) * 4
-      // RGB（写进 nativeImage 需要的 BGRA：B=b, G=g, R=r, A=255）
-      rgb[dst] = buffer.pixels[idx + 2]
+      // pixels 本身是 BGRA，直接复制（B,G,R）到 createFromBuffer 需要的 BGRA
+      rgb[dst] = buffer.pixels[idx]
       rgb[dst + 1] = buffer.pixels[idx + 1]
-      rgb[dst + 2] = buffer.pixels[idx]
+      rgb[dst + 2] = buffer.pixels[idx + 2]
       rgb[dst + 3] = 255
     }
   }
   const { nativeImage } = electron || {}
   if (!nativeImage) return null
   const img = nativeImage.createFromBuffer(rgb, { width: tw, height: th })
-  return img.toDataURL() // PNG，体积可控（预览缩略图）
+  // 与 Rust 版一致：预览缩略图用 JPEG（quality 82）。PNG 的 dataURL 有几百 KB，
+  // 每拼一帧都要编码一遍再 IPC 给预览窗，JPEG 体积小、编码快，预览窗刷新更跟手。
+  try {
+    return `data:image/jpeg;base64,${img.toJPEG(82).toString('base64')}`
+  } catch {
+    return img.toDataURL()
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -755,19 +774,36 @@ function emitToOverlay(channel, payload) {
 }
 
 function broadcast(channel, payload) {
+  if (channel === 'capture:scroll:meta' && payload && typeof payload === 'object') {
+    // preview 是整张长图缩略图（几十到上百 KB base64）。只有预览窗需要它；
+    // 工具条、遮罩、覆盖层收到只会白白复制/反序列化一次，高频下来就是掉帧源。
+    const light = { ...payload, preview: null }
+    for (const win of [state.bar, state.mask]) {
+      if (win && !win.isDestroyed()) win.webContents.send(channel, light)
+    }
+    if (state.preview && !state.preview.isDestroyed()) {
+      state.preview.webContents.send(channel, payload)
+    }
+    emitToOverlay(channel, light)
+    return
+  }
   for (const win of [state.bar, state.mask, state.preview]) {
     if (win && !win.isDestroyed()) win.webContents.send(channel, payload)
   }
-  // 覆盖层在长截图期间被隐藏，但它的 onScrollMeta 也在听进度（用来显示提示）
-  if (channel === 'scroll:meta') emitToOverlay(channel, payload)
+  if (channel === 'capture:scroll:meta') emitToOverlay(channel, payload)
 }
 
 function cursorInside(bounds) {
   const { screen } = electron
   if (!screen) return true
   const p = screen.getCursorScreenPoint()
-  // bounds 是物理像素；转换成 DIP 比较
-  const display = screen.getDisplayNearestPoint({ x: Math.round(bounds.x), y: Math.round(bounds.y) })
+  // bounds 是物理像素；转成与 cursorScreenPoint 相同的 DIP 坐标比较。
+  // 选区中心用于判断落在哪块屏（不能只拿左上角，跨屏时会落到相邻显示器）。
+  const cx = Math.round(bounds.x + bounds.width / 2)
+  const cy = Math.round(bounds.y + bounds.height / 2)
+  const display =
+    screen.getDisplayNearestPoint({ x: cx, y: cy }) || screen.getPrimaryDisplay()
+  if (!display) return true
   const scale = display.scaleFactor || 1
   const dipX = display.bounds.x + (bounds.x - display.bounds.x * scale) / scale
   const dipY = display.bounds.y + (bounds.y - display.bounds.y * scale) / scale
@@ -785,6 +821,14 @@ function devOrFile(win, page) {
 }
 
 function closeWindows() {
+  // 关闭浮窗时同步停掉采样循环并清掉会话，否则定时器还会继续抓屏/拼帧
+  state.session = null
+  state.auto = false
+  state.paused = false
+  state.epoch += 1
+  if (state.timer) clearTimeout(state.timer)
+  state.timer = null
+  stopWheel()
   for (const key of ['bar', 'mask', 'preview']) {
     const win = state[key]
     state[key] = null
@@ -817,7 +861,7 @@ function createBarWindow(x, y) {
     hasShadow: false,
     show: false,
     title: 'M 长截图',
-    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false },
+    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false },
   })
   state.bar = win
   win.setAlwaysOnTop(true, 'screen-saver')
@@ -826,9 +870,13 @@ function createBarWindow(x, y) {
   win.on('closed', () => {
     if (state.bar === win) state.bar = null
   })
-  void devOrFile(win, 'pages/scroll').then(() => {
-    if (!win.isDestroyed()) win.showInactive()
-  })
+  void devOrFile(win, 'pages/scroll')
+    .then(() => {
+      if (!win.isDestroyed()) win.showInactive()
+    })
+    .catch((error) => {
+      console.error('[scroll] 工具条页面加载失败:', error && error.message)
+    })
   return win
 }
 
@@ -860,7 +908,7 @@ function createMaskWindow(x, y, width, height, sx, sy, sw, sh) {
     hasShadow: false,
     show: false,
     title: 'M 长截图选区',
-    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false },
+    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false },
   })
   state.mask = win
   win.setAlwaysOnTop(true, 'screen-saver')
@@ -887,9 +935,13 @@ function createMaskWindow(x, y, width, height, sx, sy, sw, sh) {
   win.on('closed', () => {
     if (state.mask === win) state.mask = null
   })
-  void devOrFile(win, 'pages/scrollmask').then(() => {
-    if (!win.isDestroyed()) win.showInactive()
-  })
+  void devOrFile(win, 'pages/scrollmask')
+    .then(() => {
+      if (!win.isDestroyed()) win.showInactive()
+    })
+    .catch((error) => {
+      console.error('[scroll] 选区遮罩页面加载失败:', error && error.message)
+    })
   return win
 }
 
@@ -913,7 +965,7 @@ function createPreviewWindow(x, y, width, height) {
     hasShadow: false,
     show: false,
     title: 'M 长截图预览',
-    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false },
+    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false },
   })
   state.preview = win
   win.setAlwaysOnTop(true, 'screen-saver')
@@ -922,9 +974,13 @@ function createPreviewWindow(x, y, width, height) {
   win.on('closed', () => {
     if (state.preview === win) state.preview = null
   })
-  void devOrFile(win, 'pages/scrollpreview').then(() => {
-    if (!win.isDestroyed()) win.showInactive()
-  })
+  void devOrFile(win, 'pages/scrollpreview')
+    .then(() => {
+      if (!win.isDestroyed()) win.showInactive()
+    })
+    .catch((error) => {
+      console.error('[scroll] 拼接预览页面加载失败:', error && error.message)
+    })
   return win
 }
 
@@ -941,7 +997,7 @@ function broadcastMeta(light = false) {
   const session = state.session
   if (!session) return
   const progress = session.progress(light)
-  broadcast('scroll:meta', progress)
+  broadcast('capture:scroll:meta', progress)
 }
 
 function restartSampler() {
@@ -955,7 +1011,7 @@ function restartSampler() {
       /* 忽略单帧异常 */
     }
     if (epoch === state.epoch && state.session) {
-      state.timer = setTimeout(tick, 60)
+      state.timer = setTimeout(tick, 100)
     }
   }
   state.timer = setTimeout(tick, 60)
@@ -976,7 +1032,7 @@ async function samplerTick(epoch) {
   session.auto = autoEnabled
   if (autoToggled) emit = true
   if (changed) {
-    session.lastFrame = frame.pixels.slice()
+    session.lastFrame = frame.pixels
     try {
       const progress = session.push(frame)
       if (!progress.message) {
@@ -1028,6 +1084,8 @@ async function samplerTick(epoch) {
         session.notice = null
         emit = true
       }
+      // 与 Rust 版一致：只有「画面没变（!changed）」才累计 autoStall ——
+      // 滚轮发出去后页面在动，等它稳定下来再发下一次滚轮，避免连续滚过头抛帧。
       if (!changed) {
         session.autoStall += 1
         if (session.autoStall === 1) {
@@ -1042,19 +1100,22 @@ async function samplerTick(epoch) {
       }
     }
   }
-  if (wheel) injectWheel(wheel[0], wheel[1])
+  if (wheel && autoEnabled && cursorOk) injectWheel(wheel[0], wheel[1])
   if (emit) {
     const progress = session.progress()
     if (failureMessage) progress.message = failureMessage
-    broadcast('scroll:meta', progress)
+    broadcast('capture:scroll:meta', progress)
   }
 }
 
 function bytesEqual(a, b) {
   if (a.length !== b.length) return false
-  const len = a.length
-  for (let i = 0; i < len; i += 1) if (a[i] !== b[i]) return false
-  return true
+  // Buffer.equals 是 native memcmp，比 JS 逐字节循环快一个量级（长截图每帧对整屏
+  // 做一次比较，几 MB 的循环在 10fps 下足以把主进程拖到掉帧）。
+  if (Buffer.isBuffer(a) && Buffer.isBuffer(b)) return a.equals(b)
+  const bufA = Buffer.isBuffer(a) ? a : Buffer.from(a.buffer, a.byteOffset, a.byteLength)
+  const bufB = Buffer.isBuffer(b) ? b : Buffer.from(b.buffer, b.byteOffset, b.byteLength)
+  return bufA.equals(bufB)
 }
 
 // ---------------------------------------------------------------------------
@@ -1098,16 +1159,22 @@ function shiftMask(dx, dy) {
 async function start(bounds) {
   if (state.session) return false
   if (!bounds || !bounds.width || !bounds.height) throw new Error('截图区域为空')
+  // 选区尺寸以第一帧实际抓到的像素尺寸为准：抓帧用 nativeImage.crop 裁出的
+  // 结果可能因取整或 DPI kx/ky 与传入 bounds 差 1px，后续每一帧都会按第一帧宽度
+  // 校验，若结果宽度不一致会一直报「帧宽度与选区不一致」。
   const first = await grabFrame(bounds)
   if (!first) return false
-  const session = new ScrollSession(bounds, 'y')
+  const exact = { ...bounds, width: first.width, height: first.height }
+  const session = new ScrollSession(exact, 'y')
   session.push(first)
-  session.lastFrame = first.pixels.slice()
+  session.lastFrame = first.pixels
   session.trimBottom = session.result.height
   state.session = session
   state.auto = false
   state.paused = false
   state.finished = null
+  // 预热滚轮注入进程：首次编译约 300ms，提前启动好，第一次滚轮/自动滚动不用等
+  ensureWheel()
   restartSampler()
   return true
 }
@@ -1126,8 +1193,8 @@ async function tickImmediate() {
   const changed = !session.lastFrame || !bytesEqual(session.lastFrame, frame.pixels)
   if (!changed) return true
   const progress = session.push(frame)
-  if (!progress.message) session.lastFrame = frame.pixels.slice()
-  broadcast('scroll:meta', progress)
+  if (!progress.message) session.lastFrame = frame.pixels
+  broadcast('capture:scroll:meta', progress)
   return !progress.message
 }
 
@@ -1151,7 +1218,7 @@ function trim(top, bottom) {
     session.trimTop = 0
     session.trimBottom = session.result.height
   }
-  broadcast('scroll:meta', session.progress())
+  broadcast('capture:scroll:meta', session.progress())
   return true
 }
 
@@ -1186,7 +1253,7 @@ function shift(dx, dy) {
         session.bounds = oldBounds
         break
       }
-      session.lastFrame = frame.pixels.slice()
+      session.lastFrame = frame.pixels
       moved += step
       remaining -= step
     }
@@ -1197,7 +1264,7 @@ function shift(dx, dy) {
       if (axis === 'x') shiftMask(logical, 0)
       else shiftMask(0, logical)
     }
-    broadcast('scroll:meta', session.progress())
+    broadcast('capture:scroll:meta', session.progress())
     return moved > 0
   })()
 }
@@ -1230,7 +1297,7 @@ function setAuto(on) {
     session.autoStall = 0
     if (on) session.notice = null
     else if (session.notice && session.notice.startsWith('把鼠标移到选区内')) session.notice = null
-    broadcast('scroll:meta', session.progress())
+    broadcast('capture:scroll:meta', session.progress())
   }
   return true
 }
@@ -1270,7 +1337,7 @@ function setAxis(axis) {
   next.auto = state.auto
   next.notice = target === 'x' ? '已切换为横向，重新开始拼接' : '已切换为纵向，重新开始拼接'
   state.session = next
-  broadcast('scroll:meta', next.progress())
+  broadcast('capture:scroll:meta', next.progress())
   return true
 }
 
