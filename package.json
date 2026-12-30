@@ -83,6 +83,7 @@
     "files": [
       "main.cjs",
       "capture.cjs",
+      "scroll.cjs",
       "preload.cjs",
       "record-input.cjs",
       "dist/**/*",

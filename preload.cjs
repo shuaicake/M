@@ -16,6 +16,14 @@ const mediaUrl = (absolutePath) => {
 
 contextBridge.exposeInMainWorld('m', {
   isElectron: true,
+  /** 通用命令分发：前端把 Tauri 风格命令名交给主进程处理（滚动截图等新协议） */
+  invokeCommand: (cmd, args) => invoke('m:cmd', cmd, args),
+  /** 通用事件订阅：前端 listen(event, cb) 在 Electron 下走这里 */
+  onEvent: (event, cb) => {
+    const handler = (_e, payload) => cb(payload)
+    ipcRenderer.on(event, handler)
+    return () => ipcRenderer.removeListener(event, handler)
+  },
   /** 视频媒体地址构造：给 ProseMirror 插件等非 React 模块同步调用 */
   video: {
     mediaUrl,
