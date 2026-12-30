@@ -14,6 +14,7 @@ const fsp = require('node:fs/promises')
 const fs = require('node:fs')
 const os = require('node:os')
 const { execFile, spawn } = require('node:child_process')
+const scrollEngine = require('./scroll.cjs')
 
 const isDev = process.env.WEFT_DEV === '1'
 
@@ -1715,6 +1716,68 @@ function registerIpc() {
     return true
   })
 
+  // 通用命令分发：前端 tauri.ts 的 invoke() 在 Electron 下把 Tauri 风格命令名发到这里
+  ipcMain.handle('m:cmd', async (_event, cmd, args = {}) => {
+    const a = args || {}
+    switch (cmd) {
+      case 'capture_scroll_notify': {
+        if (a.kind === 'finish') {
+          // 工具条「完成」：取图并广播 scroll:finish 给覆盖层
+          let image = null
+          try {
+            image = scrollEngine.finish()
+          } catch {
+            image = null
+          }
+          if (image?.dataUrl) scrollEngine.emitToOverlay('scroll:finish', { dataUrl: image.dataUrl })
+          return true
+        }
+        if (a.kind === 'action') {
+          scrollEngine.emitToOverlay('scroll:action', { action: String(a.action || '') })
+          return true
+        }
+        scrollEngine.emitToOverlay('scroll:cancel', {})
+        return true
+      }
+      case 'capture_scroll_window_resize': {
+        // 工具条折叠/展开：窗口高度调整（宽保持 500）
+        const win = scrollEngine.state.bar
+        const height = Math.max(44, Math.min(236, Number(a.height) || 58))
+        if (win && !win.isDestroyed()) {
+          const bounds = win.getBounds()
+          win.setBounds({ x: bounds.x, y: bounds.y, width: 500, height })
+        }
+        return true
+      }
+      case 'capture_scroll_window_close': {
+        scrollEngine.closeWindows()
+        return true
+      }
+      case 'capture_toolbar_position': {
+        // 当前窗口在屏幕上的位置（前端拖工具条用）
+        const win = BrowserWindow.fromWebContents(_event.sender)
+        if (!win || win.isDestroyed()) return null
+        const b = win.getBounds()
+        return { x: b.x, y: b.y }
+      }
+      case 'capture_toolbar_move': {
+        const win = BrowserWindow.fromWebContents(_event.sender)
+        if (win && !win.isDestroyed()) {
+          const b = win.getBounds()
+          win.setBounds({ x: Math.round(Number(a.x) || b.x), y: Math.round(Number(a.y) || b.y), width: b.width, height: b.height })
+        }
+        return true
+      }
+      case 'capture_scroll_mask_info': {
+        return scrollEngine.state.maskInfo || null
+      }
+      case 'export_ready':
+        return true
+      default:
+        return null
+    }
+  })
+
   ipcMain.handle('capture:save', async (_e, payload = {}) => {
     const dataUrl = String(payload.dataUrl || '')
     if (!dataUrl.startsWith('data:image/')) return ''
@@ -1769,13 +1832,6 @@ function registerIpc() {
   ipcMain.handle('capture:regions:add', (_e, rect) => rememberRegion(rect || {}))
 
   ipcMain.handle('capture:ocrDetail', (_e, dataUrl) => ocrDetail(String(dataUrl || '')))
-
-  ipcMain.handle('capture:scroll:live', (_e, on) => {
-    if (!state.scroll) return false
-    state.scroll.external = !!on
-    if (!on) startScrollTimer()
-    return true
-  })
 
   ipcMain.handle('capture:record:start', (_e, payload) => openRecorder(payload || {}))
 
@@ -1937,75 +1993,81 @@ function registerIpc() {
     return true
   })
 
-  ipcMain.handle('capture:scroll:start', (_e, bounds) => startScroll(bounds || {}))
+  // ---------- 长截图（新引擎：scroll.cjs，与 Tauri 期前端协议对齐） ----------
+  ipcMain.handle('capture:scroll:start', (_e, bounds) => scrollEngine.start(bounds || {}))
 
-  ipcMain.handle('capture:scroll:ready', () => {
-    const session = state.scroll
-    if (!session || !state.control || state.control.isDestroyed()) return false
-    session.live = true
-    if (state.overlay && !state.overlay.isDestroyed()) state.overlay.hide()
-    sendScrollMeta()
-    for (const frame of session.pending) sendScroll('capture:scroll:frame', frame)
-    session.pending = []
-    sendScrollFlags()
-    if (!session.sourceId) startScrollTimer()
+  ipcMain.handle('capture:scroll:ready', () => scrollEngine.tickImmediate())
+
+  ipcMain.handle('capture:scroll:tick', () => scrollEngine.tickImmediate())
+
+  ipcMain.handle('capture:scroll:pause', (_e, on = true) => scrollEngine.setPaused(!!on))
+
+  ipcMain.handle('capture:scroll:resume', (_e, on = false) => scrollEngine.setPaused(!!on))
+
+  ipcMain.handle('capture:scroll:auto', (_e, on) => scrollEngine.setAuto(!!on))
+
+  ipcMain.handle('capture:scroll:axis', (_e, axis) => scrollEngine.setAxis(axis))
+
+  ipcMain.handle('capture:scroll:wheel', (_e, axis, amount) => {
+    scrollEngine.injectWheel(axis === 'x' ? 'x' : 'y', Number(amount) || 1)
     return true
   })
 
-  ipcMain.handle('capture:scroll:pause', () => {
-    if (!state.scroll) return false
-    stopScrollTimer()
-    sendScrollFlags()
+  ipcMain.handle('capture:scroll:trim', (_e, top, bottom) => scrollEngine.trim(top, bottom))
+
+  ipcMain.handle('capture:scroll:shift', (_e, dx, dy) => scrollEngine.shift(dx, dy))
+
+  ipcMain.handle('capture:scroll:meta', (_e, light) => scrollEngine.meta(!!light))
+
+  ipcMain.handle('capture:scroll:peekImage', () => scrollEngine.peekImage())
+
+  ipcMain.handle('capture:scroll:window', (_e, open, x, y) => {
+    if (open) {
+      scrollEngine.createBarWindow(Number(x) || 0, Number(y) || 0)
+      return true
+    }
+    scrollEngine.closeWindows()
     return true
   })
 
-  ipcMain.handle('capture:scroll:resume', () => {
-    if (!state.scroll) return false
-    state.scroll.stopped = false
-    startScrollTimer()
-    sendScrollFlags()
+  ipcMain.handle('capture:scroll:maskOpen', (_e, x, y, width, height, sx, sy, sw, sh) => {
+    scrollEngine.createMaskWindow(Number(x), Number(y), Number(width), Number(height), Number(sx), Number(sy), Number(sw), Number(sh))
+    return true
+  })
+
+  ipcMain.handle('capture:scroll:previewOpen', (_e, x, y, width, height) => {
+    scrollEngine.createPreviewWindow(Number(x), Number(y), Number(width), Number(height))
+    return true
+  })
+
+  ipcMain.handle('capture:scroll:refocus', () => {
+    scrollEngine.refocus()
+    return true
+  })
+
+  ipcMain.handle('capture:scroll:takeFinished', () => scrollEngine.takeFinished())
+
+  ipcMain.handle('capture:scroll:live', (_e, on) => {
+    // 当前前端未使用 live；保留旧语义：长截图期间外部接管期间暂停自动采样
+    scrollEngine.setPaused(!!on)
     return true
   })
 
   ipcMain.handle('capture:scroll:move', (_e, next = {}) => {
-    const session = state.scroll
+    const session = scrollEngine.state.session
     if (!session) return null
-    const lockX = session.axis === 'x' ? null : session.bounds.x
-    const lockY = session.axis === 'x' ? session.bounds.y : null
-    session.bounds = clampScrollBounds(
-      {
-        x: Number(next.x ?? session.bounds.x),
-        y: Number(next.y ?? session.bounds.y),
-        width: session.bounds.width,
-        height: session.bounds.height,
-      },
-      session.display,
-      session.stopped ? null : lockX,
-      session.stopped ? null : lockY
-    )
+    session.bounds = {
+      ...session.bounds,
+      x: Number(next.x ?? session.bounds.x),
+      y: Number(next.y ?? session.bounds.y),
+    }
     return session.bounds
   })
 
-  ipcMain.handle('capture:scroll:auto', (_e, on) => setScrollAuto(!!on))
-
   ipcMain.handle('capture:scroll:step', () => {
-    const session = state.scroll
-    if (!session || !session.auto || session.stopped) return false
-    const point = screen.getCursorScreenPoint()
-    const box = session.bounds
-    if (point.x < box.x || point.y < box.y || point.x > box.x + box.width || point.y > box.y + box.height) {
-      return false
-    }
-    const span = session.axis === 'x' ? box.width : box.height
-    sendWheel(session.axis === 'x' ? 'hdown' : 'down', span < 260 ? 60 : 120)
-    return true
-  })
-
-  ipcMain.handle('capture:scroll:axis', (_e, axis) => {
-    const session = state.scroll
-    if (!session) return false
-    session.axis = axis === 'x' ? 'x' : 'y'
-    sendScrollMeta()
+    const session = scrollEngine.state.session
+    if (!session || !session.auto) return false
+    scrollEngine.injectWheel(session.axis, 1)
     return true
   })
 
@@ -2023,45 +2085,33 @@ function registerIpc() {
     return edit || null
   })
 
-  ipcMain.on('capture:scroll:interactive', (event, on) => {
-    const win = BrowserWindow.fromWebContents(event.sender)
-    if (!win || win.isDestroyed() || win !== state.control) return
-    if (on) win.setIgnoreMouseEvents(false)
-    else {
-      try {
-        win.setIgnoreMouseEvents(true, { forward: true })
-      } catch {
-        /* 忽略 */
-      }
-    }
-  })
-
-  // 识别结果输入框聚焦时卸掉单字母全局快捷键，避免打字触发裁剪
-  ipcMain.handle('capture:scroll:keys', (_e, on) => {
-    if (!state.scroll) return false
-    if (on) bindScrollKeys()
-    else unbindScrollKeys()
-    return true
-  })
+  ipcMain.handle('capture:scroll:keys', () => true)
 
   ipcMain.handle('capture:scroll:cancel', () => {
-    closeScrollWindows()
+    scrollEngine.cancel()
+    scrollEngine.closeWindows()
     return true
   })
 
   ipcMain.handle('capture:scroll:done', async (_e, dataUrl, options = {}) => {
-    stopScrollTimer()
-    // 剪贴板由长截图窗口自己写，这里只负责历史和插入
-    await recordHistory(dataUrl)
-    let url = ''
-    const insert = options.insert === true
-    if (options.save !== false) {
-      url = await saveFromDataUrl(String(dataUrl || ''), { insert })
+    // 新协议：scrollDone() 期望返回 dataUrl 字符串（tauri-bridge 里 image?.dataUrl ?? ''）
+    let image
+    try {
+      image = scrollEngine.finish()
+    } catch {
+      image = null
     }
-    closeScrollWindows()
-    // 只是截完、复制或关掉时，不要把正在后台的 M 拉到前台
-    if (insert) focusMain()
-    return url
+    const result = dataUrl || image?.dataUrl || ''
+    if (result) {
+      await recordHistory(result)
+      const insert = options?.insert === true
+      if (options?.save !== false) {
+        await saveFromDataUrl(String(result), { insert })
+      }
+      if (insert) focusMain()
+    }
+    scrollEngine.closeWindows()
+    return result
   })
 
   ipcMain.handle('pin:get', (_e, id) => {
@@ -2183,6 +2233,22 @@ function registerWithFallback(preferred) {
 
 function init(options = {}) {
   Object.assign(deps, options)
+  // 长截图新引擎（scroll.cjs）：注入依赖，三窗口 + 拼接会话都在那边实现
+  scrollEngine.attach({
+    isDev,
+    devUrl: DEV_URL,
+    getOverlayWindow: () => state.overlay,
+    focusPrev: () => {
+      // 长截图工具条建好后把焦点还给截图前的应用：由 main.cjs 注入的窗口还原
+      try {
+        if (typeof deps.focusPrev === 'function') deps.focusPrev()
+      } catch {
+        /* 忽略 */
+      }
+    },
+    getSettings: deps.getSettings,
+    toast: deps.toast,
+  })
   registerIpc()
   app.whenReady().then(async () => {
     const settings = await deps.getSettings()

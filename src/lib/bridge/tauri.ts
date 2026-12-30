@@ -18,40 +18,22 @@ function internals(): TauriInternals | undefined {
 
 export const isTauri = Boolean(internals()?.invoke)
 
-type ElectronBridge = { capture?: Record<string, (...a: unknown[]) => Promise<unknown>> }
-
-/** Electron 环境下把 Tauri 命令名映射到 preload 暴露的 capture 方法（语义等价或最接近的子集）。 */
-function electronInvoke(cmd: string, args: Record<string, unknown> | undefined, bridge: ElectronBridge) {
-  const cap = bridge.capture
-  if (!cap) return undefined
-  const a = args || {}
-  switch (cmd) {
-    case 'capture_scroll_notify':
-      if ((a as { kind?: string }).kind === 'cancel') return cap.scrollCancel?.()
-      if ((a as { kind?: string }).kind === 'action')
-        return cap.scrollAuto?.(true) // 旧 Electron 无 action 通道，安全忽略
-      return Promise.resolve(false)
-    case 'capture_scroll_window_resize':
-      return Promise.resolve(false)
-    case 'capture_scroll_window_close':
-      return cap.scrollWindow?.(false)
-    case 'capture_toolbar_move':
-      return Promise.resolve(false)
-    case 'export_ready':
-      return Promise.resolve(false)
-    default:
-      return undefined
-  }
+type ElectronBridge = {
+  /** preload 提供的通用命令分发（Electron 下把 Tauri 命令名转给主进程处理） */
+  invokeCommand?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>
 }
 
 export async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   const api = internals()
   if (api?.invoke) return (await api.invoke(cmd, args)) as T
-  // Electron 环境（preload 暴露 window.m）或浏览器预览：走映射/安全降级，不抛错
+  // Electron：统一走 preload 的命令分发（主进程按命令名处理）；未注册的命令安全降级 null
   const bridge = (window as unknown as { m?: ElectronBridge }).m
-  if (bridge) {
-    const mapped = electronInvoke(cmd, args, bridge)
-    if (mapped !== undefined) return (await mapped) as T
+  if (bridge?.invokeCommand) {
+    try {
+      return (await bridge.invokeCommand(cmd, args)) as T
+    } catch {
+      return null as T
+    }
   }
   return null as T
 }
@@ -59,7 +41,12 @@ export async function invoke<T>(cmd: string, args?: Record<string, unknown>): Pr
 /** 监听后端事件，返回取消监听的函数 */
 export async function listen<T>(event: string, handler: (payload: T) => void): Promise<() => void> {
   const api = internals()
-  if (!api?.invoke) return () => {}
+  if (!api?.invoke) {
+    // Electron：走 preload 的通用事件订阅
+    const bridge = (window as unknown as { m?: { onEvent?: (e: string, cb: (p: T) => void) => () => void } }).m
+    if (bridge?.onEvent) return bridge.onEvent(event, handler)
+    return () => {}
+  }
   const handlerId = api.transformCallback((raw: unknown) => {
     // Tauri 事件回调收到的是事件对象 { event, id, payload }（见 core.js / emit_js_script），
     // 这里统一解包成真正的 payload，避免上层拿到 undefined 字段
